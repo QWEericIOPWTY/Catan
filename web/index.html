@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>CATAN 线上联机版</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- ==================== LOBBY SCREEN ==================== -->
+  <div id="lobby-screen" class="screen">
+    <div class="lobby-card parchment-card">
+      <div class="lobby-header">
+        <div class="logo-badge">CATAN</div>
+        <p class="subtitle">好友公网联机 · 桌面 / iPad / 手机三端适配</p>
+      </div>
+
+      <div id="reconnect-banner" class="reconnect-banner hidden">
+        <span>检测到上次未结束房间 <strong id="reconnect-code"></strong></span>
+        <div class="reconnect-actions">
+          <button id="btn-reconnect" class="btn btn-teal btn-sm">一键重连</button>
+          <button id="btn-clear-session" class="btn btn-ghost btn-sm">忽略</button>
+        </div>
+      </div>
+
+      <div class="lobby-tabs">
+        <button id="tab-create" class="tab-btn active">创建房间</button>
+        <button id="tab-join" class="tab-btn">加入房间</button>
+      </div>
+
+      <!-- Create Room Form -->
+      <div id="panel-create" class="lobby-panel">
+        <label class="field-label">你的昵称
+          <input id="create-name" type="text" maxlength="16" placeholder="例如：Gabriel" />
+        </label>
+        <div class="config-grid">
+          <label class="field-label">对局模式
+            <select id="cfg-mode">
+              <option value="standard">标准局（3–4人 · 10分）</option>
+              <option value="1v1_fast">1v1 极速局（2人 · 15分）</option>
+            </select>
+          </label>
+          <label class="field-label">获胜目标分
+            <select id="cfg-vp">
+              <option value="8">8 分（极速）</option>
+              <option value="10" selected>10 分（标准）</option>
+              <option value="12">12 分（长局）</option>
+              <option value="15">15 分（1v1推荐）</option>
+            </select>
+          </label>
+          <label class="field-label">地图类型
+            <select id="cfg-board">
+              <option value="random" selected>随机公平图（6/8不相邻）</option>
+              <option value="beginner">新手平衡固定图</option>
+            </select>
+          </label>
+          <label class="field-label">回合限时
+            <select id="cfg-timeout">
+              <option value="" selected>好友宽松（不限时）</option>
+              <option value="60">60 秒</option>
+              <option value="90">90 秒</option>
+            </select>
+          </label>
+        </div>
+        <div class="checkbox-row">
+          <label><input id="cfg-balanced-dice" type="checkbox" /> 平衡骰子池（防连7）</label>
+          <label><input id="cfg-friendly-robber" type="checkbox" /> 友善强盗（&lt;3分免劫）</label>
+          <label><input id="cfg-infinite-bank" type="checkbox" /> 无限银行库存</label>
+        </div>
+        <button id="btn-create-room" class="btn btn-teal btn-block">创建房间并获取邀请码</button>
+      </div>
+
+      <!-- Join Room Form -->
+      <div id="panel-join" class="lobby-panel hidden">
+        <label class="field-label">4 位房间号
+          <input id="join-code" type="text" maxlength="4" inputmode="numeric" placeholder="例如：4821" />
+        </label>
+        <label class="field-label">你的昵称
+          <input id="join-name" type="text" maxlength="16" placeholder="例如：Nox" />
+        </label>
+        <button id="btn-join-room" class="btn btn-teal btn-block">加入房间</button>
+      </div>
+
+      <div id="lobby-error" class="error-toast hidden"></div>
+    </div>
+  </div>
+
+  <!-- ==================== WAITING ROOM SCREEN ==================== -->
+  <div id="waiting-screen" class="screen hidden">
+    <div class="lobby-card parchment-card">
+      <div class="waiting-top">
+        <div>
+          <div class="room-code-label">房间号</div>
+          <div id="wait-room-code" class="room-code-big">----</div>
+        </div>
+        <button id="btn-copy-invite" class="btn btn-gold">复制邀请链接</button>
+      </div>
+
+      <div id="wait-config-summary" class="config-summary"></div>
+
+      <div class="seats-box">
+        <div class="seats-title">已入座玩家（<span id="wait-seat-count">0</span>/<span id="wait-max-players">4</span>）</div>
+        <div id="wait-seats-list" class="seats-list"></div>
+      </div>
+
+      <div class="waiting-actions">
+        <button id="btn-start-game" class="btn btn-teal btn-block hidden">开始游戏（掷骰排座）</button>
+        <div id="wait-nonhost-tip" class="muted-tip hidden">等待房主开始游戏…</div>
+        <button id="btn-leave-waiting" class="btn btn-ghost btn-block">退出房间</button>
+      </div>
+      <div id="waiting-error" class="error-toast hidden"></div>
+    </div>
+  </div>
+
+  <!-- ==================== MAIN GAME SCREEN ==================== -->
+  <div id="game-screen" class="game-layout hidden">
+    <!-- Mobile Top Compact Players Bar -->
+    <header id="mobile-players-bar" class="mobile-players-bar"></header>
+
+    <!-- Desktop Left HUD Column -->
+    <aside class="desktop-left-hud">
+      <div id="desktop-players-list" class="players-stack"></div>
+      <div class="awards-rack">
+        <div id="award-army" class="award-banner">
+          <div class="award-icon">⚔️</div>
+          <div class="award-vp">+2</div>
+          <div class="award-label">最大军队</div>
+          <div class="award-holder">无人</div>
+        </div>
+        <div id="award-road" class="award-banner">
+          <div class="award-icon">🛣️</div>
+          <div class="award-vp">+2</div>
+          <div class="award-label">最长道路</div>
+          <div class="award-holder">无人</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Board Stage -->
+    <main class="board-stage">
+      <!-- Top-right floating status + dice -->
+      <div class="top-right-hud">
+        <div id="status-banner" class="status-banner parchment-card">准备中…</div>
+        <div class="dice-and-tools">
+          <div id="dice-box" class="dice-box">
+            <div id="die-1" class="die die-red">?</div>
+            <div id="die-2" class="die die-yellow">?</div>
+          </div>
+          <div class="mini-tools">
+            <button id="btn-zoom-in" class="icon-btn" title="放大">＋</button>
+            <button id="btn-zoom-out" class="icon-btn" title="缩小">－</button>
+            <button id="btn-zoom-reset" class="icon-btn" title="重置视角">⌖</button>
+            <button id="btn-toggle-log" class="icon-btn" title="事件日志">📜</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Interactive SVG Board Container -->
+      <div id="board-viewport" class="board-viewport">
+        <svg id="catan-svg" viewBox="-460 -420 920 840" preserveAspectRatio="xMidYMid meet"></svg>
+      </div>
+
+      <!-- Right Floating Context Card (Incoming Trade / Event Log) -->
+      <div id="side-panel" class="side-panel parchment-card hidden">
+        <div class="side-panel-header">
+          <span id="side-panel-title">事件日志</span>
+          <button id="btn-close-side" class="close-x">✕</button>
+        </div>
+        <div id="side-panel-body" class="side-panel-body"></div>
+      </div>
+
+      <!-- Incoming Trade Floating Alert -->
+      <div id="incoming-trade-box" class="incoming-trade-box hidden"></div>
+
+      <!-- Board Peek Floating Return Button (when modal hidden to inspect board) -->
+      <button id="btn-resume-modal" class="btn btn-gold resume-modal-btn hidden">返回操作弹窗</button>
+
+      <!-- Action Confirm Bar (Fig 5 style: "Upgrade to a City? [X] [✓]") -->
+      <div id="confirm-bar" class="confirm-bar parchment-card hidden">
+        <div id="confirm-text" class="confirm-text">确认操作？</div>
+        <div class="confirm-btns">
+          <button id="btn-confirm-no" class="hex-btn hex-red" title="取消">✕</button>
+          <button id="btn-confirm-yes" class="hex-btn hex-teal" title="确认">✓</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Personal Dock (Desktop & Mobile unified, responsive) -->
+    <footer class="bottom-dock">
+      <!-- Personal 5 Resources with Live Delta Preview (e.g. 2→0, 1→2) -->
+      <div id="my-resources-bar" class="resources-bar"></div>
+
+      <!-- Primary Action Buttons + Build Cost Slots -->
+      <div class="actions-bar">
+        <div class="build-slots">
+          <button id="btn-mode-road" class="build-slot" data-mode="road">
+            <span class="slot-title">道路</span>
+            <span id="left-roads" class="slot-badge">15</span>
+            <span class="slot-cost">🧱🪵</span>
+          </button>
+          <button id="btn-mode-settlement" class="build-slot" data-mode="settlement">
+            <span class="slot-title">村庄</span>
+            <span id="left-settlements" class="slot-badge">5</span>
+            <span class="slot-cost">🧱🪵🐑🌾</span>
+          </button>
+          <button id="btn-mode-city" class="build-slot" data-mode="city">
+            <span class="slot-title">城市</span>
+            <span id="left-cities" class="slot-badge">4</span>
+            <span class="slot-cost">🌾2⛰️3</span>
+          </button>
+          <button id="btn-buy-dev" class="build-slot">
+            <span class="slot-title">买卡</span>
+            <span id="left-devdeck" class="slot-badge">25</span>
+            <span class="slot-cost">🐑🌾⛰️</span>
+          </button>
+        </div>
+
+        <div class="turn-controls">
+          <button id="btn-open-trade" class="btn btn-gold">交易</button>
+          <button id="btn-open-dev" class="btn btn-parchment">发展卡 <span id="my-dev-count">0</span></button>
+          <button id="btn-roll-dice" class="btn btn-teal hidden">🎲 掷骰子</button>
+          <button id="btn-end-turn" class="btn btn-crimson hidden">结束回合</button>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Floating Error / Toast -->
+    <div id="game-toast" class="game-toast hidden"></div>
+  </div>
+
+  <!-- ==================== MODALS OVERLAY ==================== -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-box" class="modal-box parchment-card"></div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

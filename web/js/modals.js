@@ -1,0 +1,524 @@
+/**
+ * Modals for Trade (Fig 3 style), Parallel Discard (with Board Peek),
+ * Development Cards, Robber Steal target selection, and Final Scores (Fig 6).
+ */
+
+import { DEV_CARD_META, PLAYER_COLORS, RESOURCE_META, RESOURCES, formatBundle } from "./theme.js";
+
+function esc(str) {
+  return String(str ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+export class ModalManager {
+  constructor(backdropEl, boxEl, resumeBtnEl, actions) {
+    this.backdrop = backdropEl;
+    this.box = boxEl;
+    this.resumeBtn = resumeBtnEl;
+    this.actions = actions; // { sendAction, showToast }
+    this.currentModal = null; // { type, state }
+    this.peeking = false;
+
+    this.resumeBtn.addEventListener("click", () => {
+      this.peeking = false;
+      this.resumeBtn.classList.add("hidden");
+      if (this.currentModal) this.backdrop.classList.remove("hidden");
+    });
+  }
+
+  close() {
+    this.currentModal = null;
+    this.peeking = false;
+    this.backdrop.classList.add("hidden");
+    this.resumeBtn.classList.add("hidden");
+    this.box.innerHTML = "";
+  }
+
+  peekBoard() {
+    this.peeking = true;
+    this.backdrop.classList.add("hidden");
+    this.resumeBtn.classList.remove("hidden");
+  }
+
+  isOpen(type = null) {
+    if (!this.currentModal) return false;
+    return type ? this.currentModal.type === type : true;
+  }
+
+  // ==================== 1. TRADE MODAL (FIG 3 STYLE) ====================
+  openTrade(roomState, defaultTab = "players") {
+    this.currentModal = {
+      type: "trade",
+      tab: defaultTab,
+      give: { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 },
+      want: { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 },
+      bankGive: null,
+      bankReceive: null,
+    };
+    this.peeking = false;
+    this.resumeBtn.classList.add("hidden");
+    this.backdrop.classList.remove("hidden");
+    this.renderTrade(roomState);
+  }
+
+  renderTrade(roomState) {
+    const g = roomState.game;
+    const me = g.players.find((p) => p.player_id === roomState.viewer_id);
+    if (!me) return;
+    const st = this.currentModal;
+    const isMyTurnMain = g.current_player_id === me.player_id && g.phase === "MAIN";
+
+    let bodyHtml = `
+      <div class="modal-header">
+        <span class="modal-title">贸易中心</span>
+        <div style="display:flex;gap:6px;">
+          <button id="m-peek" class="btn btn-parchment btn-sm">看棋盘</button>
+          <button id="m-close" class="btn btn-crimson btn-sm">✕</button>
+        </div>
+      </div>
+      <div class="lobby-tabs">
+        <button id="t-tab-players" class="tab-btn ${st.tab === "players" ? "active" : ""}">玩家交易 (PLAYERS)</button>
+        <button id="t-tab-supply" class="tab-btn ${st.tab === "supply" ? "active" : ""}">银行 / 港口 (SUPPLY)</button>
+      </div>
+    `;
+
+    if (st.tab === "players") {
+      if (!isMyTurnMain) {
+        bodyHtml += `
+          <div class="muted-tip">仅当前回合玩家可在主行动阶段发起报价。</div>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700;margin:8px 0;">
+            <input id="t-mute-toggle" type="checkbox" ${me.trade_muted_this_turn ? "checked" : ""} />
+            本回合自动拒绝所有报价（免打扰）
+          </label>
+        `;
+      } else {
+        bodyHtml += `
+          <div style="font-size:12px;font-weight:800;color:#6e5f48;">索要资源（Want ↓，点击增加）</div>
+          <div class="trade-grid">
+            ${RESOURCES.map((r) => `
+              <button class="trade-res-btn ${st.want[r] > 0 ? "picked" : ""}" data-want="${r}">
+                <div style="font-size:18px;">${RESOURCE_META[r].icon}</div>
+                <div>${RESOURCE_META[r].label}</div>
+                <div style="color:#0f6b5e;">+${st.want[r]}</div>
+              </button>
+            `).join("")}
+          </div>
+          <div class="trade-tray">索要：${formatBundle(st.want)}</div>
+
+          <div style="display:flex;justify-content:center;gap:8px;margin:10px 0;">
+            <button id="t-reset" class="btn btn-ghost btn-sm">清空</button>
+            <button id="t-submit-offer" class="btn btn-teal">发起报价 ⇅ (${g.offers_created_this_turn}/${g.config.max_offers_per_turn})</button>
+          </div>
+
+          <div class="trade-tray">给出：${formatBundle(st.give)}</div>
+          <div style="font-size:12px;font-weight:800;color:#6e5f48;margin-top:6px;">你的手牌（点击加入给出 ↑，实时预览变动）</div>
+          <div class="trade-grid">
+            ${RESOURCES.map((r) => {
+              const cur = me.resources[r] || 0;
+              const after = cur - (st.give[r] || 0) + (st.want[r] || 0);
+              let preview = `${cur}`;
+              if (after > cur) preview = `${cur}<span class="delta-up">→${after}</span>`;
+              else if (after < cur) preview = `${cur}<span class="delta-down">→${after}</span>`;
+              return `
+                <button class="trade-res-btn ${st.give[r] > 0 ? "picked" : ""}" data-give="${r}" ${cur <= (st.give[r] || 0) ? "disabled" : ""}>
+                  <div style="font-size:18px;">${RESOURCE_META[r].icon}</div>
+                  <div class="res-count">${preview}</div>
+                </button>
+              `;
+            }).join("")}
+          </div>
+        `;
+      }
+
+      // Open offers list
+      const openOffers = (g.trade_offers || []).filter((o) => o.status === "open");
+      if (openOffers.length) {
+        bodyHtml += `<div style="margin-top:12px;font-size:13px;font-weight:800;">当前进行中的报价</div>`;
+        for (const o of openOffers) {
+          const initP = g.players.find((p) => p.player_id === o.initiator_id);
+          bodyHtml += `<div class="trade-alert-card" style="margin-top:6px;">
+            <div><strong>${esc(initP?.name)}</strong> 给出 ${formatBundle(o.give)} 换取 ${formatBundle(o.want)} <span style="color:#6e5f48;">(${o.expires_in_sec}s)</span></div>
+            <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;">`;
+          if (o.initiator_id === me.player_id) {
+            for (const [pid, resp] of Object.entries(o.responses)) {
+              const op = g.players.find((p) => p.player_id === pid);
+              if (resp === "accepted") {
+                bodyHtml += `<button class="btn btn-teal btn-sm" data-confirm-offer="${o.offer_id}" data-cp="${pid}">确认与 ${esc(op?.name)} 成交</button>`;
+              } else if (resp === "countered") {
+                const co = o.counter_offers[pid];
+                bodyHtml += `<button class="btn btn-gold btn-sm" data-confirm-offer="${o.offer_id}" data-cp="${pid}">接受 ${esc(op?.name)} 还价 (${formatBundle(co.give)}→${formatBundle(co.want)})</button>`;
+              } else {
+                bodyHtml += `<span style="font-size:11px;color:#6e5f48;">${esc(op?.name)}: ${resp === "rejected" ? "已拒" : "思考中"}</span>`;
+              }
+            }
+            bodyHtml += `<button class="btn btn-ghost btn-sm" data-cancel-offer="${o.offer_id}">撤销</button>`;
+          } else {
+            const myResp = o.responses[me.player_id];
+            bodyHtml += `<button class="btn btn-teal btn-sm" data-resp-offer="${o.offer_id}" data-resp="accept" ${myResp === "accepted" ? "disabled" : ""}>接受</button>
+                         <button class="btn btn-crimson btn-sm" data-resp-offer="${o.offer_id}" data-resp="reject" ${myResp === "rejected" ? "disabled" : ""}>拒绝</button>`;
+          }
+          bodyHtml += `</div></div>`;
+        }
+      }
+    } else {
+      // SUPPLY (Bank / Port 4:1, 3:1, 2:1)
+      bodyHtml += `
+        <div style="font-size:12px;font-weight:800;color:#6e5f48;">1. 选择你要交出的资源（已自动识别港口汇率）</div>
+        <div class="trade-grid">
+          ${RESOURCES.map((r) => {
+            const rate = me.bank_rates[r];
+            const cur = me.resources[r] || 0;
+            const ok = cur >= rate && isMyTurnMain;
+            return `
+              <button class="trade-res-btn ${st.bankGive === r ? "picked" : ""}" data-bgive="${r}" ${!ok ? "disabled" : ""}>
+                <div style="font-size:18px;">${RESOURCE_META[r].icon}</div>
+                <div>${rate}:1</div>
+                <div style="font-size:11px;color:#6e5f48;">余 ${cur}</div>
+              </button>
+            `;
+          }).join("")}
+        </div>
+        <div style="font-size:12px;font-weight:800;color:#6e5f48;margin-top:8px;">2. 选择从银行换取 1 张资源</div>
+        <div class="trade-grid">
+          ${RESOURCES.map((r) => {
+            const stock = g.config.infinite_bank ? "∞" : g.bank[r];
+            const ok = isMyTurnMain && st.bankGive && st.bankGive !== r && (g.config.infinite_bank || g.bank[r] > 0);
+            return `
+              <button class="trade-res-btn ${st.bankReceive === r ? "picked" : ""}" data-brecv="${r}" ${!ok ? "disabled" : ""}>
+                <div style="font-size:18px;">${RESOURCE_META[r].icon}</div>
+                <div>${RESOURCE_META[r].label}</div>
+                <div style="font-size:11px;color:#6e5f48;">库 ${stock}</div>
+              </button>
+            `;
+          }).join("")}
+        </div>
+        <button id="t-exec-bank" class="btn btn-teal btn-block" style="margin-top:10px;" ${!(isMyTurnMain && st.bankGive && st.bankReceive) ? "disabled" : ""}>
+          确认银行/港口兑换
+        </button>
+      `;
+    }
+
+    this.box.innerHTML = bodyHtml;
+    this.box.querySelector("#m-close").onclick = () => this.close();
+    this.box.querySelector("#m-peek").onclick = () => this.peekBoard();
+    this.box.querySelector("#t-tab-players").onclick = () => { st.tab = "players"; this.renderTrade(roomState); };
+    this.box.querySelector("#t-tab-supply").onclick = () => { st.tab = "supply"; this.renderTrade(roomState); };
+
+    const muteEl = this.box.querySelector("#t-mute-toggle");
+    if (muteEl) {
+      muteEl.onchange = () => this.actions.sendAction("toggle_trade_mute", { muted: muteEl.checked });
+    }
+
+    this.box.querySelectorAll("[data-want]").forEach((btn) => {
+      btn.onclick = () => {
+        const r = btn.dataset.want;
+        st.give[r] = 0; // enforce disjoint resources
+        st.want[r] = (st.want[r] || 0) + 1;
+        this.renderTrade(roomState);
+      };
+    });
+    this.box.querySelectorAll("[data-give]").forEach((btn) => {
+      btn.onclick = () => {
+        const r = btn.dataset.give;
+        st.want[r] = 0;
+        st.give[r] = Math.min(me.resources[r] || 0, (st.give[r] || 0) + 1);
+        this.renderTrade(roomState);
+      };
+    });
+    const resetBtn = this.box.querySelector("#t-reset");
+    if (resetBtn) {
+      resetBtn.onclick = () => {
+        for (const r of RESOURCES) { st.give[r] = 0; st.want[r] = 0; }
+        this.renderTrade(roomState);
+      };
+    }
+    const submitBtn = this.box.querySelector("#t-submit-offer");
+    if (submitBtn) {
+      submitBtn.onclick = async () => {
+        const ok = await this.actions.sendAction("propose_trade", { give: st.give, want: st.want });
+        if (ok) {
+          for (const r of RESOURCES) { st.give[r] = 0; st.want[r] = 0; }
+        }
+      };
+    }
+    this.box.querySelectorAll("[data-confirm-offer]").forEach((btn) => {
+      btn.onclick = () => this.actions.sendAction("confirm_trade", {
+        offer_id: btn.dataset.confirmOffer,
+        counterparty_id: btn.dataset.cp,
+      });
+    });
+    this.box.querySelectorAll("[data-cancel-offer]").forEach((btn) => {
+      btn.onclick = () => this.actions.sendAction("cancel_trade", { offer_id: btn.dataset.cancelOffer });
+    });
+    this.box.querySelectorAll("[data-resp-offer]").forEach((btn) => {
+      btn.onclick = () => this.actions.sendAction("respond_trade", {
+        offer_id: btn.dataset.respOffer,
+        response: btn.dataset.resp,
+      });
+    });
+
+    this.box.querySelectorAll("[data-bgive]").forEach((btn) => {
+      btn.onclick = () => { st.bankGive = btn.dataset.bgive; if (st.bankReceive === st.bankGive) st.bankReceive = null; this.renderTrade(roomState); };
+    });
+    this.box.querySelectorAll("[data-brecv]").forEach((btn) => {
+      btn.onclick = () => { st.bankReceive = btn.dataset.brecv; this.renderTrade(roomState); };
+    });
+    const execBank = this.box.querySelector("#t-exec-bank");
+    if (execBank) {
+      execBank.onclick = async () => {
+        const ok = await this.actions.sendAction("bank_trade", {
+          give_resource: st.bankGive,
+          receive_resource: st.bankReceive,
+        });
+        if (ok) { st.bankGive = null; st.bankReceive = null; }
+      };
+    }
+  }
+
+  // ==================== 2. PARALLEL DISCARD MODAL ====================
+  openDiscard(roomState) {
+    const need = roomState.game.legal_actions.must_discard_count || 0;
+    if (need <= 0) return;
+    if (this.currentModal && this.currentModal.type === "discard") {
+      if (!this.peeking) this.renderDiscard(roomState);
+      return;
+    }
+    this.currentModal = {
+      type: "discard",
+      picked: { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 },
+    };
+    this.peeking = false;
+    this.resumeBtn.classList.add("hidden");
+    this.backdrop.classList.remove("hidden");
+    this.renderDiscard(roomState);
+  }
+
+  renderDiscard(roomState) {
+    const g = roomState.game;
+    const me = g.players.find((p) => p.player_id === roomState.viewer_id);
+    const need = g.legal_actions.must_discard_count || 0;
+    if (!me || need <= 0) { this.close(); return; }
+    const picked = this.currentModal.picked;
+    const total = Object.values(picked).reduce((a, b) => a + b, 0);
+
+    this.box.innerHTML = `
+      <div class="modal-header">
+        <span class="modal-title">强盗来袭：请弃掉 ${need} 张手牌</span>
+        <button id="d-peek" class="btn btn-parchment btn-sm">偷看棋盘</button>
+      </div>
+      <div class="muted-tip">掷出了 7 且你的手牌超过安全上限（已选 <strong>${total} / ${need}</strong>）</div>
+      <div class="trade-grid">
+        ${RESOURCES.map((r) => {
+          const cur = me.resources[r] || 0;
+          const p = picked[r] || 0;
+          return `
+            <div class="trade-res-btn">
+              <div style="font-size:18px;">${RESOURCE_META[r].icon}</div>
+              <div class="res-count">${cur}${p > 0 ? `<span class="delta-down">→${cur - p}</span>` : ""}</div>
+              <div style="display:flex;justify-content:center;gap:4px;margin-top:4px;">
+                <button class="btn btn-ghost btn-sm" data-dminus="${r}" ${p <= 0 ? "disabled" : ""}>-</button>
+                <button class="btn btn-parchment btn-sm" data-dplus="${r}" ${p >= cur || total >= need ? "disabled" : ""}>+</button>
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+      <button id="d-confirm" class="btn btn-crimson btn-block" style="margin-top:12px;" ${total !== need ? "disabled" : ""}>确认弃牌（${total}/${need}）</button>
+    `;
+
+    this.box.querySelector("#d-peek").onclick = () => this.peekBoard();
+    this.box.querySelectorAll("[data-dplus]").forEach((b) => {
+      b.onclick = () => { picked[b.dataset.dplus]++; this.renderDiscard(roomState); };
+    });
+    this.box.querySelectorAll("[data-dminus]").forEach((b) => {
+      b.onclick = () => { picked[b.dataset.dminus]--; this.renderDiscard(roomState); };
+    });
+    this.box.querySelector("#d-confirm").onclick = async () => {
+      const ok = await this.actions.sendAction("discard_resources", { cards: picked });
+      if (ok) this.close();
+    };
+  }
+
+  // ==================== 3. DEVELOPMENT CARDS MODAL ====================
+  openDevCards(roomState) {
+    this.currentModal = { type: "dev", yopPicks: [], monoRes: null };
+    this.peeking = false;
+    this.resumeBtn.classList.add("hidden");
+    this.backdrop.classList.remove("hidden");
+    this.renderDevCards(roomState);
+  }
+
+  renderDevCards(roomState) {
+    const g = roomState.game;
+    const me = g.players.find((p) => p.player_id === roomState.viewer_id);
+    if (!me) return;
+    const playableSet = new Set(g.legal_actions.playable_dev_cards || []);
+    const st = this.currentModal;
+
+    const counts = {};
+    for (const c of me.dev_cards || []) counts[c] = (counts[c] || 0) + 1;
+    const newCounts = {};
+    for (const c of me.new_dev_cards || []) newCounts[c] = (newCounts[c] || 0) + 1;
+
+    let html = `
+      <div class="modal-header">
+        <span class="modal-title">我的发展卡</span>
+        <button id="dev-close" class="btn btn-crimson btn-sm">✕</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+    `;
+
+    for (const [ctype, meta] of Object.entries(DEV_CARD_META)) {
+      const ready = counts[ctype] || 0;
+      const locked = newCounts[ctype] || 0;
+      if (ready === 0 && locked === 0) continue;
+      const canPlay = playableSet.has(ctype);
+      html += `
+        <div class="trade-alert-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>${meta.icon} ${meta.label}（可用 ${ready}${locked ? ` · 本回合新购 ${locked}` : ""}）</strong>
+            ${ctype !== "victory_point" ? `<button class="btn btn-teal btn-sm" data-play-dev="${ctype}" ${!canPlay ? "disabled" : ""}>打出</button>` : `<span style="color:#0f6b5e;font-weight:800;">自动计分</span>`}
+          </div>
+          <div style="font-size:11px;color:#6e5f48;margin-top:3px;">${meta.desc}</div>
+        </div>
+      `;
+    }
+
+    if ((me.dev_cards?.length || 0) + (me.new_dev_cards?.length || 0) === 0) {
+      html += `<div class="muted-tip">你目前没有未打出的发展卡。</div>`;
+    }
+
+    // Sub-picker for Year of Plenty or Monopoly
+    if (st.subMode === "year_of_plenty") {
+      html += `
+        <div class="trade-alert-card" style="border-color:#0f6b5e;">
+          <div><strong>选择 2 张要从银行领取的资源（已选 ${st.yopPicks.length}/2）</strong></div>
+          <div class="trade-grid">
+            ${RESOURCES.map((r) => `<button class="trade-res-btn" data-yop="${r}">${RESOURCE_META[r].icon}<br/>${RESOURCE_META[r].label}</button>`).join("")}
+          </div>
+          <div style="display:flex;gap:6px;margin-top:6px;">
+            <button id="yop-clear" class="btn btn-ghost btn-sm">重选</button>
+            <button id="yop-go" class="btn btn-teal btn-sm" ${st.yopPicks.length < 1 ? "disabled" : ""}>确认领取</button>
+          </div>
+        </div>
+      `;
+    } else if (st.subMode === "monopoly") {
+      html += `
+        <div class="trade-alert-card" style="border-color:#0f6b5e;">
+          <div><strong>选择要垄断收缴的资源种类</strong></div>
+          <div class="trade-grid">
+            ${RESOURCES.map((r) => `<button class="trade-res-btn ${st.monoRes === r ? "picked" : ""}" data-mono="${r}">${RESOURCE_META[r].icon}<br/>${RESOURCE_META[r].label}</button>`).join("")}
+          </div>
+          <button id="mono-go" class="btn btn-teal btn-block" style="margin-top:6px;" ${!st.monoRes ? "disabled" : ""}>发动资源垄断</button>
+        </div>
+      `;
+    }
+
+    html += `</div>`;
+    this.box.innerHTML = html;
+    this.box.querySelector("#dev-close").onclick = () => this.close();
+    this.box.querySelectorAll("[data-play-dev]").forEach((btn) => {
+      btn.onclick = async () => {
+        const ct = btn.dataset.playDev;
+        if (ct === "year_of_plenty") { st.subMode = "year_of_plenty"; st.yopPicks = []; this.renderDevCards(roomState); return; }
+        if (ct === "monopoly") { st.subMode = "monopoly"; st.monoRes = null; this.renderDevCards(roomState); return; }
+        const ok = await this.actions.sendAction("play_dev_card", { card_type: ct });
+        if (ok) this.close();
+      };
+    });
+    this.box.querySelectorAll("[data-yop]").forEach((b) => {
+      b.onclick = () => {
+        if (st.yopPicks.length < 2) st.yopPicks.push(b.dataset.yop);
+        this.renderDevCards(roomState);
+      };
+    });
+    const yopClear = this.box.querySelector("#yop-clear");
+    if (yopClear) yopClear.onclick = () => { st.yopPicks = []; this.renderDevCards(roomState); };
+    const yopGo = this.box.querySelector("#yop-go");
+    if (yopGo) yopGo.onclick = async () => {
+      const ok = await this.actions.sendAction("play_dev_card", { card_type: "year_of_plenty", resources: st.yopPicks });
+      if (ok) this.close();
+    };
+    this.box.querySelectorAll("[data-mono]").forEach((b) => {
+      b.onclick = () => { st.monoRes = b.dataset.mono; this.renderDevCards(roomState); };
+    });
+    const monoGo = this.box.querySelector("#mono-go");
+    if (monoGo) monoGo.onclick = async () => {
+      const ok = await this.actions.sendAction("play_dev_card", { card_type: "monopoly", monopoly_resource: st.monoRes });
+      if (ok) this.close();
+    };
+  }
+
+  // ==================== 4. ROBBER STEAL TARGET MODAL ====================
+  openSteal(roomState) {
+    const targets = roomState.game.legal_actions.steal_targets || [];
+    if (!targets.length) return;
+    this.currentModal = { type: "steal" };
+    this.peeking = false;
+    this.resumeBtn.classList.add("hidden");
+    this.backdrop.classList.remove("hidden");
+
+    const rows = targets.map((pid) => {
+      const p = roomState.game.players.find((x) => x.player_id === pid);
+      return `<button class="btn btn-teal btn-block" data-steal="${pid}" style="margin-top:8px;background:${PLAYER_COLORS[p.color]};">
+        从 ${esc(p.name)} 随机抽取 1 张资源（手牌 ${p.hand_size}）
+      </button>`;
+    }).join("");
+
+    this.box.innerHTML = `
+      <div class="modal-header"><span class="modal-title">选择抢劫对象</span></div>
+      <div class="muted-tip">该地块相邻多位对手，请选择 1 名进行随机抽牌：</div>
+      ${rows}
+    `;
+    this.box.querySelectorAll("[data-steal]").forEach((b) => {
+      b.onclick = async () => {
+        const ok = await this.actions.sendAction("steal_resource", { target_id: b.dataset.steal });
+        if (ok) this.close();
+      };
+    });
+  }
+
+  // ==================== 5. FINAL SCORES MODAL (FIG 6) ====================
+  openFinalScores(roomState) {
+    const scores = roomState.game.final_scores;
+    if (!scores) return;
+    this.currentModal = { type: "final" };
+    this.peeking = false;
+    this.resumeBtn.classList.add("hidden");
+    this.backdrop.classList.remove("hidden");
+
+    const ranks = ["1st", "2nd", "3rd", "4th"];
+    const rowsHtml = scores.map((r, idx) => `
+      <div class="score-row" style="background:${PLAYER_COLORS[r.color] || "#333"};">
+        <div>${ranks[idx] || idx + 1}</div>
+        <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.name)}</div>
+        <div class="score-cell">${r.settlements}</div>
+        <div class="score-cell">${r.cities}</div>
+        <div class="score-cell">${r.largest_army_vp ? "+2" : "0"}</div>
+        <div class="score-cell">${r.longest_road_vp ? "+2" : "0"}</div>
+        <div class="score-cell">${r.vp_cards}</div>
+        <div class="score-cell" style="font-size:15px;">${r.total_vp}★</div>
+      </div>
+    `).join("");
+
+    this.box.innerHTML = `
+      <div class="modal-header">
+        <span class="modal-title">🏆 终局得分榜（Final Scores）</span>
+        <button id="fin-close" class="btn btn-parchment btn-sm">查看棋盘</button>
+      </div>
+      <div class="score-head">
+        <div>名次</div><div style="text-align:left;">玩家</div>
+        <div>村庄</div><div>城市</div><div>军队</div><div>最长路</div><div>分卡</div><div>总分</div>
+      </div>
+      ${rowsHtml}
+      <button id="fin-lobby" class="btn btn-teal btn-block" style="margin-top:12px;">返回大厅开新局</button>
+    `;
+    this.box.querySelector("#fin-close").onclick = () => this.close();
+    this.box.querySelector("#fin-lobby").onclick = () => {
+      this.close();
+      this.actions.returnToLobby();
+    };
+  }
+}

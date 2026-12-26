@@ -1,0 +1,320 @@
+"""Zero-dependency Python stdlib HTTP + SSE server for online multiplayer Catan (Render Free ready)."""
+
+from __future__ import annotations
+
+import argparse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+import os
+from pathlib import Path
+import queue
+import threading
+import time
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
+
+from catan.room import RoomError, RoomManager
+from catan.rules import GameError
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
+
+class CatanHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, server_address: Tuple[str, int], room_manager: Optional[RoomManager] = None) -> None:
+        super().__init__(server_address, CatanRequestHandler)
+        self.room_manager = room_manager or RoomManager()
+        self._stop_event = threading.Event()
+        self._watchdog = threading.Thread(target=self._run_watchdog, daemon=True)
+        self._watchdog.start()
+
+    def _run_watchdog(self) -> None:
+        while not self._stop_event.wait(0.5):
+            try:
+                self.room_manager.tick_all()
+            except Exception:
+                pass
+
+    def server_close(self) -> None:
+        self._stop_event.set()
+        super().server_close()
+
+
+class CatanRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        if os.environ.get("CATAN_QUIET_LOGS") == "1":
+            return
+        super().log_message(format, *args)
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+    def _read_json_body(self) -> Dict[str, Any]:
+        """Always drain the full POST body so HTTP/1.1 Keep-Alive stays clean."""
+        raw_len = self.headers.get("Content-Length")
+        if not raw_len:
+            return {}
+        try:
+            length = int(raw_len)
+        except ValueError:
+            raise RoomError("Invalid Content-Length")
+        if length <= 0:
+            return {}
+        if length > 256 * 1024:
+            raise RoomError("Request body too large")
+        raw = self.rfile.read(length)
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except json.JSONDecodeError as exc:
+            raise RoomError(f"Invalid JSON payload: {exc}") from exc
+        if not isinstance(data, dict):
+            raise RoomError("JSON payload must be an object")
+        return data
+
+    def _send_json(self, status: int, payload: Dict[str, Any]) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _extract_token(self, query: Dict[str, list], body: Optional[Dict[str, Any]] = None) -> Optional[str]:
+        header_tok = self.headers.get("X-Player-Token")
+        if header_tok:
+            return header_tok.strip()
+        if body and body.get("token"):
+            return str(body["token"]).strip()
+        qtok = query.get("token")
+        if qtok:
+            return qtok[0].strip()
+        return None
+
+    @property
+    def room_manager(self) -> RoomManager:
+        return self.server.room_manager  # type: ignore[attr-defined]
+
+    # ------------------------------------------------------------------
+    # GET routes
+    # ------------------------------------------------------------------
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+
+        try:
+            if path == "/healthz":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "rooms": self.room_manager.room_count()},
+                )
+                return
+
+            parts = [p for p in path.split("/") if p]
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "rooms":
+                code, sub = parts[2], parts[3]
+                if sub == "state":
+                    self._handle_get_state(code, query)
+                    return
+                if sub == "events":
+                    self._handle_sse(code, query)
+                    return
+
+            self._serve_static(path)
+        except (RoomError, GameError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+
+    def _handle_get_state(self, code: str, query: Dict[str, list]) -> None:
+        room = self.room_manager.get_room(code)
+        token = self._extract_token(query)
+        seat = room.authenticate(token)
+
+        # Optional long-poll support: wait briefly if client already has current version
+        since_raw = query.get("since_version")
+        wait_raw = query.get("wait")
+        if since_raw and wait_raw:
+            try:
+                since_ver = int(since_raw[0])
+                wait_sec = min(20.0, max(0.0, float(wait_raw[0])))
+            except ValueError:
+                since_ver, wait_sec = -1, 0.0
+            if room.version <= since_ver and wait_sec > 0:
+                q = room.subscribe(seat.player_id)
+                try:
+                    if room.version <= since_ver:
+                        try:
+                            q.get(timeout=wait_sec)
+                        except queue.Empty:
+                            pass
+                finally:
+                    room.unsubscribe(seat.player_id, q)
+
+        self._send_json(HTTPStatus.OK, {"ok": True, "state": room.project_for(seat.player_id)})
+
+    def _handle_sse(self, code: str, query: Dict[str, list]) -> None:
+        room = self.room_manager.get_room(code)
+        token = self._extract_token(query)
+        seat = room.authenticate(token)
+
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        q = room.subscribe(seat.player_id)
+        try:
+            # Push initial snapshot immediately upon connect
+            last_sent = -1
+            while True:
+                if room.version != last_sent:
+                    snapshot = room.project_for(seat.player_id)
+                    last_sent = snapshot["version"]
+                    msg = f"event: state\ndata: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
+                    self.wfile.write(msg.encode("utf-8"))
+                    self.wfile.flush()
+                try:
+                    q.get(timeout=15.0)
+                except queue.Empty:
+                    # Heartbeat comment keeps Render/proxy connections alive
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            room.unsubscribe(seat.player_id, q)
+
+    def _serve_static(self, path: str) -> None:
+        rel = "index.html" if path in ("", "/") else path.lstrip("/")
+        target = (WEB_DIR / rel).resolve()
+        try:
+            target.relative_to(WEB_DIR.resolve())
+        except ValueError:
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden path"})
+            return
+        if not target.is_file():
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
+            return
+        data = target.read_bytes()
+        ctype, _ = mimetypes.guess_type(str(target))
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype or "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    # ------------------------------------------------------------------
+    # POST routes
+    # ------------------------------------------------------------------
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+
+        try:
+            body = self._read_json_body()
+            parts = [p for p in path.split("/") if p]
+
+            # POST /api/rooms -> create room
+            if parts == ["api", "rooms"]:
+                name = str(body.get("name") or "Host")
+                room, seat = self.room_manager.create_room(name, body.get("config"))
+                self._send_json(
+                    HTTPStatus.CREATED,
+                    {
+                        "ok": True,
+                        "room_code": room.room_code,
+                        "player_id": seat.player_id,
+                        "token": seat.token,
+                        "state": room.project_for(seat.player_id),
+                    },
+                )
+                return
+
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "rooms":
+                code, sub = parts[2], parts[3]
+                room = self.room_manager.get_room(code)
+
+                if sub == "join":
+                    token = self._extract_token(query, body)
+                    seat, reconnected = room.join(name=body.get("name"), token=token)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "room_code": room.room_code,
+                            "player_id": seat.player_id,
+                            "token": seat.token,
+                            "reconnected": reconnected,
+                            "state": room.project_for(seat.player_id),
+                        },
+                    )
+                    return
+
+                token = self._extract_token(query, body)
+                seat = room.authenticate(token)
+
+                if sub == "config":
+                    room.update_config(seat.player_id, body.get("config", body))
+                elif sub == "start":
+                    room.start_game(seat.player_id, seed=body.get("seed"))
+                elif sub == "autopilot":
+                    room.set_autopilot(
+                        seat.player_id,
+                        str(body["target_player_id"]),
+                        bool(body["enabled"]),
+                    )
+                elif sub == "leave":
+                    room.leave(seat.player_id)
+                elif sub == "action":
+                    action = str(body.get("action") or "")
+                    room.handle_action(seat.player_id, action, body)
+                else:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unknown room endpoint"})
+                    return
+
+                self._send_json(HTTPStatus.OK, {"ok": True, "state": room.project_for(seat.player_id)})
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Endpoint not found"})
+        except (RoomError, GameError, KeyError, ValueError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Catan multiplayer HTTP + SSE server")
+    parser.add_argument("--host", default=None, help="Bind host (default: 0.0.0.0 in --cloud, else 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=None, help="Bind port (default: $PORT or 8000)")
+    parser.add_argument("--cloud", action="store_true", help="Bind 0.0.0.0 and respect $PORT for Render")
+    args = parser.parse_args()
+
+    host = args.host or ("0.0.0.0" if args.cloud else "127.0.0.1")
+    port = args.port or int(os.environ.get("PORT", "8000"))
+
+    server = CatanHTTPServer((host, port))
+    print(f"Catan server listening on http://{host}:{port} (cloud={args.cloud})", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

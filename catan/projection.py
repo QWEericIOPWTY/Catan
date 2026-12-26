@@ -183,6 +183,7 @@ def project_game_state(
         "trade_offers": offers_out,
         "legal_actions": _legal_actions_for_viewer(game, viewer_id) if viewer_id else {},
         "final_scores": game.score_breakdown() if is_over else None,
+        "event_seq": game._event_seq,
         "event_log": list(game.event_log[-50:]),
     }
 

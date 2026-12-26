@@ -201,6 +201,7 @@ class CatanGame:
         config: Optional[GameConfig] = None,
         seed: Optional[int] = None,
         board: Optional[Board] = None,
+        player_colors: Optional[Dict[str, str]] = None,
     ) -> None:
         self.config = config or GameConfig()
         if self.config.mode == "1v1_fast":
@@ -220,13 +221,15 @@ class CatanGame:
 
         self.player_order: List[str] = [pid for pid, _ in players]
         self.players: Dict[str, PlayerState] = {}
+        color_map = player_colors or {}
         for idx, (pid, name) in enumerate(players):
             if pid in self.players:
                 raise GameError(f"Duplicate player_id: {pid}")
+            chosen_color = color_map.get(pid) or DEFAULT_PLAYER_COLORS[idx % len(DEFAULT_PLAYER_COLORS)]
             self.players[pid] = PlayerState(
                 player_id=pid,
                 name=name,
-                color=DEFAULT_PLAYER_COLORS[idx % len(DEFAULT_PLAYER_COLORS)],
+                color=chosen_color,
             )
 
         self.bank: Dict[str, int] = {r: 19 for r in RESOURCES}
@@ -267,8 +270,9 @@ class CatanGame:
         self.trade_offer_seq: int = 0
         self.offers_created_this_turn: int = 0
 
-        # Victory & audit log
+        # Victory & audit log (monotonic seq for deduplicated client animations/banners)
         self.winner_id: Optional[str] = None
+        self._event_seq: int = 0
         self.event_log: List[dict] = []
 
     # ------------------------------------------------------------------
@@ -283,7 +287,8 @@ class CatanGame:
         return self.players[self.current_player_id]
 
     def _log(self, event_type: str, **data) -> None:
-        entry = {"type": event_type, "turn": self.turn_number}
+        self._event_seq += 1
+        entry = {"seq": self._event_seq, "type": event_type, "turn": self.turn_number}
         entry.update(data)
         self.event_log.append(entry)
 
@@ -1164,3 +1169,30 @@ class CatanGame:
 
         # If the new active player reached target VP off-turn (e.g., via Longest Road transfer), they win now
         self._check_active_victory()
+
+    # ------------------------------------------------------------------
+    # Dev / testing helpers
+    # ------------------------------------------------------------------
+    def dev_quick_start(self) -> None:
+        """Auto-complete remaining setup placements to jump straight to Turn 1 PRE_ROLL."""
+        while self.phase in (
+            Phase.SETUP_ROUND_1_SETTLEMENT,
+            Phase.SETUP_ROUND_1_ROAD,
+            Phase.SETUP_ROUND_2_SETTLEMENT,
+            Phase.SETUP_ROUND_2_ROAD,
+        ):
+            pid = self.current_player_id
+            if self.phase in (Phase.SETUP_ROUND_1_SETTLEMENT, Phase.SETUP_ROUND_2_SETTLEMENT):
+                v = self.rng.choice(self.legal_settlement_vertices(pid, setup=True))
+                self.place_setup_settlement(pid, v)
+            else:
+                e = self.rng.choice(self.legal_road_edges(pid, must_connect_vertex=self.setup_last_settlement_vertex))
+                self.place_setup_road(pid, e)
+
+    def dev_grant_resources(self, player_id: str, amount_each: int = 2) -> None:
+        """Grant resources from bank to player_id for local testing."""
+        if player_id not in self.players:
+            raise GameError(f"Unknown player: {player_id}")
+        player = self.players[player_id]
+        for r in RESOURCES:
+            self._give_from_bank(player, r, amount_each)

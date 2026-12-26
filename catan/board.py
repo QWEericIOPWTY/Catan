@@ -49,6 +49,11 @@ STANDARD_NUMBER_TOKENS: Tuple[int, ...] = (
     12,
 )
 
+# Official Catan A–R spiral number token order (outer ring -> inner ring -> center)
+SPIRAL_NUMBER_ORDER: Tuple[int, ...] = (
+    5, 2, 6, 3, 8, 10, 9, 12, 11, 4, 8, 10, 9, 4, 5, 6, 3, 11,
+)
+
 # 9 ports: 4 generic 3:1 and 5 specific 2:1
 STANDARD_PORT_TYPES: Tuple[str, ...] = (
     "3:1", "3:1", "3:1", "3:1",
@@ -196,6 +201,24 @@ def _hex_corners(cx: float, cy: float, size: float = 1.0) -> List[Tuple[float, f
         angle_rad = math.radians(60 * i - 30)
         corners.append((cx + size * math.cos(angle_rad), cy + size * math.sin(angle_rad)))
     return corners
+
+
+def _spiral_axial_coords(rng: random.Random) -> List[Tuple[int, int]]:
+    """Return the 19 axial coordinates in official outer-to-inner spiral order from a random corner."""
+    dirs = ((1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1))
+    start_dir = rng.randrange(6)
+    coords: List[Tuple[int, int]] = []
+    for radius in (2, 1):
+        q = dirs[start_dir][0] * radius
+        r = dirs[start_dir][1] * radius
+        for side in range(6):
+            dq, dr = dirs[(start_dir + side + 2) % 6]
+            for _ in range(radius):
+                coords.append((q, r))
+                q += dq
+                r += dr
+    coords.append((0, 0))
+    return coords
 
 
 def _canonical_axial_coords() -> List[Tuple[int, int]]:
@@ -366,60 +389,34 @@ class Board:
 
     @classmethod
     def generate_random(cls, rng: Optional[random.Random] = None) -> "Board":
-        """Create a random fair board satisfying the non-adjacent 6/8 constraint."""
+        """Create a random fair board using official A–R spiral number distribution (6/8 never adjacent)."""
         rng = rng or random.Random()
+        canonical_coords = _canonical_axial_coords()
+        coord_to_tid = {c: idx for idx, c in enumerate(canonical_coords)}
 
-        terrains: List[str] = []
+        base_terrains: List[str] = []
         for terrain, count in STANDARD_TERRAIN_COUNTS.items():
-            terrains.extend([terrain] * count)
-        rng.shuffle(terrains)
+            base_terrains.extend([terrain] * count)
 
-        port_types = list(STANDARD_PORT_TYPES)
-        rng.shuffle(port_types)
+        for _ in range(100):
+            terrains = list(base_terrains)
+            rng.shuffle(terrains)
+            port_types = list(STANDARD_PORT_TYPES)
+            rng.shuffle(port_types)
 
-        # Build adjacency structure once to validate number placement cleanly
-        coords = _canonical_axial_coords()
-        coord_to_tid = {c: idx for idx, c in enumerate(coords)}
-        neighbors: Dict[int, List[int]] = {i: [] for i in range(19)}
-        for tid, (q, r) in enumerate(coords):
-            for dq, dr in AXIAL_DIRECTIONS:
-                nid = coord_to_tid.get((q + dq, r + dr))
-                if nid is not None:
-                    neighbors[tid].append(nid)
+            spiral = _spiral_axial_coords(rng)
+            numbers: List[Optional[int]] = [None] * 19
+            ni = 0
+            for coord in spiral:
+                tid = coord_to_tid[coord]
+                if terrains[tid] == "desert":
+                    numbers[tid] = None
+                else:
+                    numbers[tid] = SPIRAL_NUMBER_ORDER[ni]
+                    ni += 1
 
-        non_desert_tids = [i for i, t in enumerate(terrains) if t != "desert"]
-        numbers: List[Optional[int]] = [None] * 19
+            board = cls._build_topology(terrains, numbers, port_types)
+            if not board.has_adjacent_red_numbers():
+                return board
 
-        # Fast randomized placement: place the four red tokens (6, 6, 8, 8) first on an independent set
-        placed = False
-        for _ in range(500):
-            red_candidates = list(non_desert_tids)
-            rng.shuffle(red_candidates)
-            chosen_red: List[int] = []
-            for tid in red_candidates:
-                if all(nid not in chosen_red for nid in neighbors[tid]):
-                    chosen_red.append(tid)
-                    if len(chosen_red) == 4:
-                        break
-            if len(chosen_red) == 4:
-                red_tokens = [6, 6, 8, 8]
-                rng.shuffle(red_tokens)
-                other_tokens = [n for n in STANDARD_NUMBER_TOKENS if n not in (6, 8)]
-                rng.shuffle(other_tokens)
-
-                numbers = [None] * 19
-                for tid, tok in zip(chosen_red, red_tokens):
-                    numbers[tid] = tok
-                remaining_tids = [tid for tid in non_desert_tids if tid not in chosen_red]
-                for tid, tok in zip(remaining_tids, other_tokens):
-                    numbers[tid] = tok
-                placed = True
-                break
-
-        if not placed:
-            raise RuntimeError("Failed to place non-adjacent red numbers")
-
-        board = cls._build_topology(terrains, numbers, port_types)
-        if board.has_adjacent_red_numbers():
-            raise RuntimeError("Generated board violated non-adjacent 6/8 invariant")
-        return board
+        raise RuntimeError("Failed to generate spiral board without adjacent 6/8")

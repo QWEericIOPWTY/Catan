@@ -3,20 +3,28 @@
  * Connects lobby, waiting room, heraldic desktop/mobile HUD, SVG board, confirm bar, and modals.
  */
 
-import { api, clearSession, loadSession, RealtimeClient, saveSession } from "./api.js";
+import { DEV_MODE, api, clearSession, loadSession, RealtimeClient, saveSession } from "./api.js";
 import { BoardView } from "./board_svg.js";
-import { HUD_SVG, renderDieSvg } from "./icons.js";
+import { HUD_SVG, RESOURCE_CARD_IMG, renderDieSvg } from "./icons.js";
 import { ModalManager } from "./modals.js";
 import { BUILD_COSTS, PLAYER_COLORS, RESOURCE_META, RESOURCES, formatBundleHtml } from "./theme.js";
 
 const $ = (id) => document.getElementById(id);
 
 const appState = {
-  session: null,      // { room_code, player_id, token }
+  session: null,      // { room_code, player_id, token, is_spectator }
   room: null,         // latest projected room snapshot
   buildMode: null,    // "road" | "settlement" | "city" | null
   pendingConfirm: null, // { action, payload, targetId, label, cost }
   lastDiceKey: null,
+  lastSeenEventSeq: null,
+  lastRollReminderId: 0,
+  seenEmoteIds: new Set(),
+  emotesInitialized: false,
+  lastChatId: 0,
+  chatInitialized: false,
+  unreadChat: 0,
+  sideTab: "log",     // "log" | "chat"
   finalShown: false,
 };
 
@@ -69,12 +77,23 @@ async function sendAction(action, payload = {}) {
 function returnToLobby() {
   realtime.disconnect();
   clearSession();
+  boardView.reset();
   appState.session = null;
   appState.room = null;
   appState.buildMode = null;
   appState.pendingConfirm = null;
+  appState.lastDiceKey = null;
+  appState.lastSeenEventSeq = null;
+  appState.lastRollReminderId = 0;
+  appState.seenEmoteIds.clear();
+  appState.emotesInitialized = false;
+  appState.lastChatId = 0;
+  appState.chatInitialized = false;
+  appState.unreadChat = 0;
   appState.finalShown = false;
+  updateChatBadges();
   showScreen("lobby");
+  refreshOpenRooms();
 }
 
 const modals = new ModalManager(
@@ -141,23 +160,229 @@ $("btn-confirm-yes").onclick = async () => {
   await sendAction(action, payload);
 };
 
+// ==================== CHAT, FLOATING EMOTES & EVENT SEQ (MONOPOLY PATTERN) ====================
+function updateChatBadges() {
+  const show = appState.unreadChat > 0;
+  const label = appState.unreadChat > 9 ? "9+" : String(appState.unreadChat || "");
+  for (const id of ["chat-badge-btn", "chat-badge-tab"]) {
+    const node = $(id);
+    if (!node) continue;
+    node.textContent = label;
+    node.classList.toggle("hidden", !show);
+  }
+}
+
+function setSideTab(tab) {
+  appState.sideTab = tab;
+  $("tab-side-log").classList.toggle("active", tab === "log");
+  $("tab-side-chat").classList.toggle("active", tab === "chat");
+  $("pane-log").classList.toggle("hidden", tab !== "log");
+  $("pane-chat").classList.toggle("hidden", tab !== "chat");
+  if (tab === "chat") {
+    appState.unreadChat = 0;
+    updateChatBadges();
+    renderChat(appState.room);
+  } else if (appState.room?.game) {
+    renderEventLog(appState.room.game);
+  }
+}
+
+let chatPopupTimer = null;
+function showChatPopup(msg) {
+  const box = $("chat-popup");
+  if (!box) return;
+  const color = PLAYER_COLORS[msg.color] || "#5a6b7c";
+  box.innerHTML = `<span class="chat-pop-name" style="background:${color};">${esc(msg.name)}${msg.is_spectator ? "·观" : ""}</span> ${esc(msg.text)}`;
+  box.classList.remove("hidden");
+  clearTimeout(chatPopupTimer);
+  chatPopupTimer = setTimeout(() => box.classList.add("hidden"), 4200);
+}
+
+function renderChat(snap) {
+  const list = $("chat-list");
+  if (!list || !snap) return;
+  const msgs = snap.chat || [];
+  if (!msgs.length) {
+    list.innerHTML = `<div class="muted-tip">还没有聊天消息，打个招呼吧！</div>`;
+    return;
+  }
+  list.innerHTML = msgs.map((m) => {
+    const mine = m.sender_id === snap.viewer_id;
+    const color = PLAYER_COLORS[m.color] || "#5a6b7c";
+    return `
+      <div class="chat-msg ${mine ? "mine" : ""}">
+        <div class="chat-msg-head">
+          <span class="chat-dot" style="background:${color};"></span>
+          <span class="chat-msg-name">${esc(m.name)}${m.is_spectator ? " [观战]" : ""}</span>
+        </div>
+        <div class="chat-msg-text">${esc(m.text)}</div>
+      </div>
+    `;
+  }).join("");
+  list.scrollTop = list.scrollHeight;
+}
+
+function syncChatAndEmotes(snap) {
+  // 1. Chat messages
+  const msgs = snap.chat || [];
+  if (!appState.chatInitialized) {
+    appState.chatInitialized = true;
+    appState.lastChatId = msgs.length ? msgs[msgs.length - 1].id : 0;
+  } else {
+    const panelOpenOnChat = !$("side-panel").classList.contains("hidden") && appState.sideTab === "chat";
+    let added = false;
+    for (const m of msgs) {
+      if (m.id > appState.lastChatId) {
+        appState.lastChatId = m.id;
+        added = true;
+        if (!panelOpenOnChat && m.sender_id !== snap.viewer_id) {
+          appState.unreadChat += 1;
+          showChatPopup(m);
+        }
+      }
+    }
+    if (added) updateChatBadges();
+  }
+  if (!$("side-panel").classList.contains("hidden") && appState.sideTab === "chat") {
+    renderChat(snap);
+  }
+
+  // 2. Floating emotes (deduplicated by seenEmoteIds)
+  const emotes = snap.recent_emotes || [];
+  if (!appState.emotesInitialized) {
+    appState.emotesInitialized = true;
+    for (const em of emotes) appState.seenEmoteIds.add(em.id);
+  } else {
+    for (const em of emotes) {
+      if (appState.seenEmoteIds.has(em.id)) continue;
+      appState.seenEmoteIds.add(em.id);
+      if (appState.seenEmoteIds.size > 40) {
+        const first = appState.seenEmoteIds.values().next().value;
+        appState.seenEmoteIds.delete(first);
+      }
+      spawnFloatingEmote(em);
+    }
+  }
+}
+
+function spawnFloatingEmote(item) {
+  const layer = $("emote-layer");
+  if (!layer || !item || !item.emote) return;
+  const leftPct = 18 + Math.random() * 64;
+  const bubble = document.createElement("div");
+  bubble.className = "emote-float";
+  bubble.style.left = `${leftPct.toFixed(1)}%`;
+  const bg = PLAYER_COLORS[item.color] || "#475569";
+  bubble.innerHTML = `<span class="emote-float-emoji">${esc(item.emote)}</span><span class="emote-float-name" style="background:${bg};">${esc(item.name || "")}</span>`;
+  layer.appendChild(bubble);
+  setTimeout(() => bubble.remove(), 2500);
+}
+
+function consumeNewEvents(snap) {
+  const g = snap.game;
+  if (!g) return;
+  const log = g.event_log || [];
+  if (appState.lastSeenEventSeq === null) {
+    appState.lastSeenEventSeq = g.event_seq || 0;
+    return;
+  }
+  const nameOf = (pid) => g.players.find((p) => p.player_id === pid)?.name || pid;
+  for (const e of log) {
+    if (!e.seq || e.seq <= appState.lastSeenEventSeq) continue;
+    if (e.type === "longest_road_changed") {
+      showToast(e.new_holder ? `🛤 ${nameOf(e.new_holder)} 获得「最长道路」（${e.length}）！` : "🛤 「最长道路」奖励暂时空置");
+    } else if (e.type === "largest_army_changed") {
+      showToast(`⚔ ${nameOf(e.new_holder)} 获得「最大军队」（${e.knights} 骑士）！`);
+    } else if (e.type === "trade_completed") {
+      showToast(`🤝 ${nameOf(e.initiator_id)} 与 ${nameOf(e.counterparty_id)} 完成了交易`);
+    }
+  }
+  if ((g.event_seq || 0) > appState.lastSeenEventSeq) {
+    appState.lastSeenEventSeq = g.event_seq;
+  }
+
+  // 30s gentle roll reminder (once per turn)
+  if (snap.roll_reminder && snap.roll_reminder.id > appState.lastRollReminderId) {
+    appState.lastRollReminderId = snap.roll_reminder.id;
+    const isMe = snap.roll_reminder.player_id === snap.viewer_id;
+    showToast(isMe ? "⏰ 轮到你掷骰子啦！" : `⏰ 提醒 ${snap.roll_reminder.name} 掷骰子`);
+  }
+}
+
+async function refreshOpenRooms() {
+  const list = $("open-rooms-list");
+  if (!list) return;
+  try {
+    const res = await api.listRooms();
+    const rooms = res.rooms || [];
+    if (!rooms.length) {
+      list.innerHTML = `<div class="muted-tip">暂无在线房间，可直接创建一间</div>`;
+      return;
+    }
+    list.innerHTML = rooms.map((r) => {
+      const canJoin = r.status === "lobby" && r.players_count < r.max_players;
+      const statusLabel = r.status === "lobby" ? "候场中" : r.status === "playing" ? "对局中" : "已结束";
+      return `
+        <div class="open-room-row">
+          <div>
+            <strong>#${esc(r.room_code)}</strong> · ${esc(r.host_name)}
+            <div class="open-room-sub">${statusLabel} · ${r.players_count}/${r.max_players}人${r.spectators_count ? ` · ${r.spectators_count}观战` : ""} · ${r.victory_points}分</div>
+          </div>
+          <div class="open-room-btns">
+            ${canJoin ? `<button class="btn btn-teal btn-sm" data-quick-join="${esc(r.room_code)}">加入</button>` : ""}
+            <button class="btn btn-parchment btn-sm" data-quick-spec="${esc(r.room_code)}">观战</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+    list.querySelectorAll("[data-quick-join]").forEach((btn) => {
+      btn.onclick = async () => {
+        const name = $("join-name").value.trim() || "Player";
+        try {
+          const res = await api.joinRoom(btn.dataset.quickJoin, name);
+          enterRoom(res.room_code, res.player_id, res.token, res.state, false);
+        } catch (err) {
+          showLobbyError("lobby-error", err.message);
+        }
+      };
+    });
+    list.querySelectorAll("[data-quick-spec]").forEach((btn) => {
+      btn.onclick = async () => {
+        const name = $("join-name").value.trim() || "观战者";
+        try {
+          const res = await api.spectateRoom(btn.dataset.quickSpec, name);
+          enterRoom(res.room_code, res.player_id, res.token, res.state, true);
+        } catch (err) {
+          showLobbyError("lobby-error", err.message);
+        }
+      };
+    });
+  } catch (_) {
+    list.innerHTML = `<div class="muted-tip">获取房间列表失败</div>`;
+  }
+}
+
 // ==================== STATE UPDATES ====================
 function onRoomState(snap) {
   appState.room = snap;
+  syncChatAndEmotes(snap);
   if (snap.status === "lobby") {
     showScreen("waiting");
     renderWaitingRoom(snap);
   } else {
     showScreen("game");
+    consumeNewEvents(snap);
     renderGame();
   }
 }
+
+const COLOR_LABELS = { red: "红", blue: "蓝", green: "绿", purple: "紫" };
 
 function renderWaitingRoom(snap) {
   $("wait-room-code").textContent = snap.room_code;
   const c = snap.config;
   $("wait-config-summary").textContent =
-    `模式：${c.mode === "1v1_fast" ? "1v1 极速局" : "标准局"} · 目标 ${c.victory_points} 分 · ${c.board_type === "beginner" ? "新手平衡图" : "随机公平图"}` +
+    `模式：${c.mode === "1v1_fast" ? "1v1 极速局" : "标准局"} · 目标 ${c.victory_points} 分 · ${c.board_type === "beginner" ? "新手平衡图" : "官方螺旋公平图"}` +
     (c.balanced_dice ? " · 平衡骰子" : "") +
     (c.friendly_robber ? " · 友善强盗" : "") +
     (c.infinite_bank ? " · 无限银行" : "");
@@ -166,16 +391,75 @@ function renderWaitingRoom(snap) {
   $("wait-max-players").textContent = snap.max_players;
   $("wait-seats-list").innerHTML = snap.seats.map((s) => `
     <div class="seat-row">
-      <div><span class="seat-dot ${s.connected ? "on" : "off"}"></span>${esc(s.name)}${s.player_id === snap.host_player_id ? " [房主]" : ""}</div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span class="seat-dot ${s.connected ? "on" : "off"}"></span>
+        <span class="seat-color-pill" style="background:${PLAYER_COLORS[s.color] || "#888"};"></span>
+        <span>${esc(s.name)}${s.player_id === snap.host_player_id ? " [房主]" : ""}</span>
+      </div>
       <span style="font-size:12px;color:#6c5b43;">${s.player_id === snap.viewer_id ? "（你）" : ""}</span>
     </div>
   `).join("");
 
-  const isHost = snap.viewer_id === snap.host_player_id;
+  // Color picker (seated players only)
+  const mySeat = snap.seats.find((s) => s.player_id === snap.viewer_id);
+  const colorWrap = $("wait-color-wrap");
+  if (mySeat && !snap.is_spectator) {
+    colorWrap.classList.remove("hidden");
+    const takenByOthers = new Set(snap.seats.filter((s) => s.player_id !== mySeat.player_id).map((s) => s.color));
+    $("wait-color-picker").innerHTML = (snap.available_colors || ["red", "blue", "green", "purple"]).map((col) => {
+      const active = mySeat.color === col;
+      const taken = takenByOthers.has(col);
+      return `<button type="button" class="color-swatch ${active ? "active" : ""}" data-pick-color="${col}" style="background:${PLAYER_COLORS[col]};" ${taken ? "disabled" : ""} title="${COLOR_LABELS[col] || col}${taken ? "（已占用）" : ""}">${active ? "✓" : ""}</button>`;
+    }).join("");
+    $("wait-color-picker").querySelectorAll("[data-pick-color]").forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          const res = await api.pickColor(appState.session.room_code, appState.session.token, btn.dataset.pickColor);
+          if (res.state) onRoomState(res.state);
+        } catch (err) {
+          showLobbyError("waiting-error", err.message);
+        }
+      };
+    });
+  } else {
+    colorWrap.classList.add("hidden");
+  }
+
+  // Host first-player selector
+  const isHost = !snap.is_spectator && snap.viewer_id === snap.host_player_id;
+  const fpWrap = $("wait-first-player-wrap");
+  if (isHost) {
+    fpWrap.classList.remove("hidden");
+    const sel = $("wait-first-player");
+    sel.innerHTML = `<option value="">随机掷骰排座</option>` +
+      snap.seats.map((s) => `<option value="${s.player_id}" ${snap.first_player_id === s.player_id ? "selected" : ""}>指定 ${esc(s.name)} 先手</option>`).join("");
+    sel.onchange = async () => {
+      try {
+        const res = await api.setFirstPlayer(appState.session.room_code, appState.session.token, sel.value || null);
+        if (res.state) onRoomState(res.state);
+      } catch (err) {
+        showLobbyError("waiting-error", err.message);
+      }
+    };
+  } else {
+    fpWrap.classList.add("hidden");
+  }
+
+  const specTip = $("wait-spectators-tip");
+  const specCount = (snap.spectators || []).length;
+  if (specCount > 0 || snap.is_spectator) {
+    specTip.textContent = snap.is_spectator
+      ? `你正在观战此房间（当前 ${specCount} 位观战者），开局后将自动进入棋盘。`
+      : `当前有 ${specCount} 位观战者在候场。`;
+    specTip.classList.remove("hidden");
+  } else {
+    specTip.classList.add("hidden");
+  }
+
   const canStart = isHost && snap.seats.length >= 2;
   $("btn-start-game").classList.toggle("hidden", !isHost);
   $("btn-start-game").disabled = !canStart;
-  $("wait-nonhost-tip").classList.toggle("hidden", isHost);
+  $("wait-nonhost-tip").classList.toggle("hidden", isHost || snap.is_spectator);
 }
 
 function getActiveBoardTargets(game) {
@@ -265,12 +549,14 @@ function renderGame() {
 
   // 1. Status banner & tactile SVG dice
   $("status-banner").textContent = phaseStatusText(snap);
+  let rolledNewTotal = null;
   if (g.last_roll) {
     const key = `${g.turn_number}-${g.last_roll[0]}-${g.last_roll[1]}`;
     $("die-1").innerHTML = renderDieSvg(g.last_roll[0], "red");
     $("die-2").innerHTML = renderDieSvg(g.last_roll[1], "yellow");
     if (key !== appState.lastDiceKey) {
       appState.lastDiceKey = key;
+      rolledNewTotal = g.last_roll[0] + g.last_roll[1];
       $("die-1").classList.remove("rolling");
       $("die-2").classList.remove("rolling");
       void $("die-1").offsetWidth;
@@ -363,6 +649,11 @@ function renderGame() {
   // Fig 2 Floating Robber Event Card
   renderRobberFloatCard(g);
 
+  // Spectator banner & dev toolbar visibility
+  $("spectator-bar").classList.toggle("hidden", !snap.is_spectator);
+  document.querySelector(".bottom-dock").classList.toggle("hidden", Boolean(snap.is_spectator));
+  $("dev-toolbar").classList.toggle("hidden", !(DEV_MODE && !snap.is_spectator && g.phase !== "GAME_OVER"));
+
   // 3. Bottom personal resources bar with custom mini-hex SVGs & LIVE COST DELTA PREVIEW
   const previewCost = appState.pendingConfirm?.cost || (appState.buildMode ? BUILD_COSTS[appState.buildMode] : null);
   if (me && me.resources) {
@@ -374,8 +665,8 @@ function renderGame() {
         : `${cur}`;
       const rate = me.bank_rates ? `${me.bank_rates[r]}:1` : "";
       return `
-        <div class="res-chip">
-          ${RESOURCE_META[r].svg}
+        <div class="res-chip ${cur === 0 ? "res-empty" : ""}" title="${RESOURCE_META[r].label}（银行汇率 ${rate}）">
+          <img src="${RESOURCE_CARD_IMG[r]}" class="res-card-art" alt="${RESOURCE_META[r].label}" decoding="async" draggable="false" />
           <span class="res-count">${countHtml}</span>
           <span class="res-rate">${rate}</span>
         </div>
@@ -414,9 +705,10 @@ function renderGame() {
   // 6. Incoming trade alert
   renderIncomingTradeAlert(snap);
 
-  // 7. Event log panel
+  // 7. Event log / Chat panel
   if (!$("side-panel").classList.contains("hidden")) {
-    renderEventLog(g);
+    if (appState.sideTab === "log") renderEventLog(g);
+    else renderChat(snap);
   }
 
   // 8. Render SVG Board
@@ -424,6 +716,9 @@ function renderGame() {
     activeTargets: targets,
     pendingConfirm: appState.pendingConfirm,
   });
+  if (rolledNewTotal !== null) {
+    boardView.highlightProducingHexes(rolledNewTotal, g.robber_tile_id);
+  }
 
   // 9. Auto-triggered modals & live refresh
   if (g.phase === "GAME_OVER" && !appState.finalShown) {
@@ -501,7 +796,7 @@ function renderEventLog(g) {
       default: return `• ${esc(ev.type)}`;
     }
   });
-  $("side-panel-body").innerHTML = lines.map((l) => `<div class="log-entry">${l}</div>`).join("") || "<div class='muted-tip'>暂无记录</div>";
+  $("pane-log").innerHTML = lines.map((l) => `<div class="log-entry">${l}</div>`).join("") || "<div class='muted-tip'>暂无记录</div>";
 }
 
 // ==================== WIRE UP UI CONTROLS ====================
@@ -516,6 +811,7 @@ $("tab-join").onclick = () => {
   $("tab-create").classList.remove("active");
   $("panel-join").classList.remove("hidden");
   $("panel-create").classList.add("hidden");
+  refreshOpenRooms();
 };
 
 $("cfg-mode").onchange = () => {
@@ -552,14 +848,29 @@ $("btn-join-room").onclick = async () => {
   if (!code) { showLobbyError("lobby-error", "请输入 4 位房间号"); return; }
   try {
     const res = await api.joinRoom(code, name);
-    enterRoom(res.room_code, res.player_id, res.token, res.state);
+    enterRoom(res.room_code, res.player_id, res.token, res.state, false);
   } catch (err) {
     showLobbyError("lobby-error", err.message);
   }
 };
 
-function enterRoom(room_code, player_id, token, initialState) {
-  appState.session = { room_code, player_id, token };
+$("btn-spectate-room").onclick = async () => {
+  showLobbyError("lobby-error", "");
+  const code = $("join-code").value.trim();
+  const name = $("join-name").value.trim() || "观战者";
+  if (!code) { showLobbyError("lobby-error", "请输入 4 位房间号"); return; }
+  try {
+    const res = await api.spectateRoom(code, name);
+    enterRoom(res.room_code, res.player_id, res.token, res.state, true);
+  } catch (err) {
+    showLobbyError("lobby-error", err.message);
+  }
+};
+
+$("btn-refresh-rooms").onclick = () => refreshOpenRooms();
+
+function enterRoom(room_code, player_id, token, initialState, is_spectator = false) {
+  appState.session = { room_code, player_id, token, is_spectator: Boolean(is_spectator) };
   saveSession(appState.session);
   onRoomState(initialState);
   realtime.connect(room_code, token);
@@ -617,10 +928,83 @@ $("btn-zoom-out").onclick = () => boardView.zoomOut();
 $("btn-zoom-reset").onclick = () => boardView.resetView();
 $("btn-toggle-log").onclick = () => {
   const panel = $("side-panel");
-  panel.classList.toggle("hidden");
-  if (!panel.classList.contains("hidden") && appState.room?.game) renderEventLog(appState.room.game);
+  const opening = panel.classList.contains("hidden") || appState.sideTab !== "log";
+  panel.classList.toggle("hidden", !opening);
+  if (opening) setSideTab("log");
 };
+$("btn-toggle-chat").onclick = () => {
+  const panel = $("side-panel");
+  const opening = panel.classList.contains("hidden") || appState.sideTab !== "chat";
+  panel.classList.toggle("hidden", !opening);
+  if (opening) setSideTab("chat");
+};
+$("tab-side-log").onclick = () => setSideTab("log");
+$("tab-side-chat").onclick = () => setSideTab("chat");
 $("btn-close-side").onclick = () => $("side-panel").classList.add("hidden");
+
+$("chat-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const inp = $("chat-input");
+  const txt = inp.value.trim();
+  if (!txt || !appState.session) return;
+  inp.value = "";
+  try {
+    const res = await api.sendChat(appState.session.room_code, appState.session.token, txt);
+    if (res.state) onRoomState(res.state);
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+let lastEmoteAt = 0;
+document.querySelectorAll(".emote-btn").forEach((btn) => {
+  btn.onclick = async () => {
+    if (!appState.session) return;
+    const now = Date.now();
+    if (now - lastEmoteAt < 800) return;
+    lastEmoteAt = now;
+    try {
+      const res = await api.sendEmote(appState.session.room_code, appState.session.token, btn.dataset.emote);
+      if (res.state) onRoomState(res.state);
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+});
+
+$("btn-emote-more").onclick = () => {
+  const extras = document.querySelectorAll("#emote-bar .emote-extra");
+  const opening = extras.length && extras[0].classList.contains("hidden");
+  extras.forEach((b) => b.classList.toggle("hidden", !opening));
+  $("btn-emote-more").textContent = opening ? "−" : "＋";
+};
+
+$("btn-leave-spectate").onclick = async () => {
+  if (appState.session) {
+    api.leaveRoom(appState.session.room_code, appState.session.token).catch(() => {});
+  }
+  returnToLobby();
+};
+
+$("btn-dev-quickstart").onclick = async () => {
+  if (!appState.session) return;
+  try {
+    const res = await api.sendDev(appState.session.room_code, appState.session.token, "quick_start");
+    if (res.state) onRoomState(res.state);
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+$("btn-dev-fill").onclick = async () => {
+  if (!appState.session) return;
+  try {
+    const res = await api.sendDev(appState.session.room_code, appState.session.token, "fill_resources");
+    if (res.state) onRoomState(res.state);
+  } catch (err) {
+    showToast(err.message);
+  }
+};
 
 // ==================== STARTUP: STATIC SVG INIT + URL ?room=XXXX + RECONNECT ====================
 (function init() {
@@ -641,14 +1025,18 @@ $("btn-close-side").onclick = () => $("side-panel").classList.add("hidden");
     $("tab-join").click();
   }
 
+  refreshOpenRooms();
+
   const saved = loadSession();
   if (saved && saved.room_code && saved.token) {
-    $("reconnect-code").textContent = saved.room_code;
+    $("reconnect-code").textContent = saved.room_code + (saved.is_spectator ? "（观战）" : "");
     $("reconnect-banner").classList.remove("hidden");
     $("btn-reconnect").onclick = async () => {
       try {
-        const res = await api.joinRoom(saved.room_code, null, saved.token);
-        enterRoom(res.room_code, res.player_id, res.token, res.state);
+        const res = saved.is_spectator
+          ? await api.spectateRoom(saved.room_code, null, saved.token)
+          : await api.joinRoom(saved.room_code, null, saved.token);
+        enterRoom(res.room_code, res.player_id, res.token, res.state, Boolean(saved.is_spectator));
       } catch (err) {
         clearSession();
         $("reconnect-banner").classList.add("hidden");

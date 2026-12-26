@@ -11,7 +11,12 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from .projection import project_game_state
-from .rules import CatanGame, GameConfig, GameError, Phase
+from .rules import CatanGame, DEFAULT_PLAYER_COLORS, GameConfig, GameError, Phase
+
+ALLOWED_EMOTES: Tuple[str, ...] = (
+    "👍", "😂", "😱", "😡", "🔥", "🎉", "😭", "🤝", "🎲", "👑", "💀", "🤔",
+)
+ROLL_REMINDER_SEC: float = 30.0
 
 
 class RoomError(ValueError):
@@ -23,6 +28,7 @@ class RoomSeat:
     player_id: str
     name: str
     token: str
+    color: str = "red"
     connected: bool = True
     autopilot: bool = False
     last_seen: float = field(default_factory=time.time)
@@ -31,8 +37,25 @@ class RoomSeat:
         return {
             "player_id": self.player_id,
             "name": self.name,
+            "color": self.color,
             "connected": self.connected,
             "autopilot": self.autopilot,
+        }
+
+
+@dataclass
+class Spectator:
+    spectator_id: str
+    name: str
+    token: str
+    connected: bool = True
+    last_seen: float = field(default_factory=time.time)
+
+    def to_public_dict(self) -> Dict[str, Any]:
+        return {
+            "spectator_id": self.spectator_id,
+            "name": self.name,
+            "connected": self.connected,
         }
 
 
@@ -88,10 +111,30 @@ class Room:
         self.turn_started_at: float = self.created_at
 
         self._seat_seq: int = 1
+        self._spec_seq: int = 0
         host_token = secrets.token_hex(16)
-        host_seat = RoomSeat(player_id="p1", name=host_name.strip() or "Player 1", token=host_token)
+        host_seat = RoomSeat(
+            player_id="p1",
+            name=host_name.strip() or "Player 1",
+            token=host_token,
+            color=DEFAULT_PLAYER_COLORS[0],
+        )
         self.seats: List[RoomSeat] = [host_seat]
         self.host_player_id: str = host_seat.player_id
+        self.first_player_id: Optional[str] = None  # None = random opening dice order
+
+        self.spectators: Dict[str, Spectator] = {}
+        self.chat_messages: List[Dict[str, Any]] = []
+        self._next_chat_id: int = 1
+        self.recent_emotes: List[Dict[str, Any]] = []
+        self._next_emote_id: int = 1
+
+        # 30s gentle roll reminder (never reset by reconnect/chat/emotes)
+        self._roll_wait_turn: int = -1
+        self._roll_wait_started: float = 0.0
+        self._roll_reminder_sent: bool = False
+        self._roll_reminder_seq: int = 0
+        self.roll_reminder: Optional[Dict[str, Any]] = None
 
         self.opening_rolls: List[Dict[str, Any]] = []
         self.game: Optional[CatanGame] = None
@@ -113,6 +156,13 @@ class Room:
                 return s
         return None
 
+    def _next_available_color(self) -> str:
+        used = {s.color for s in self.seats}
+        for c in DEFAULT_PLAYER_COLORS:
+            if c not in used:
+                return c
+        return DEFAULT_PLAYER_COLORS[len(self.seats) % len(DEFAULT_PLAYER_COLORS)]
+
     def authenticate(self, token: Optional[str]) -> RoomSeat:
         if not token:
             raise RoomError("Missing player token")
@@ -123,6 +173,46 @@ class Room:
                     seat.connected = True
                     return seat
         raise RoomError("Invalid player token for this room")
+
+    def authenticate_any(self, token: Optional[str]) -> Tuple[str, bool, str, str]:
+        """Authenticate either a player seat or a spectator.
+
+        Returns (principal_id, is_spectator, display_name, color).
+        """
+        if not token:
+            raise RoomError("Missing token")
+        with self._lock:
+            for seat in self.seats:
+                if secrets.compare_digest(seat.token, token):
+                    seat.last_seen = time.time()
+                    seat.connected = True
+                    return seat.player_id, False, seat.name, seat.color
+            for spec in self.spectators.values():
+                if secrets.compare_digest(spec.token, token):
+                    spec.last_seen = time.time()
+                    spec.connected = True
+                    return spec.spectator_id, True, spec.name, "slate"
+        raise RoomError("Invalid token for this room")
+
+    def join_spectator(self, name: Optional[str] = None, token: Optional[str] = None) -> Tuple[Spectator, bool]:
+        """Join room as spectator (any status) or reconnect via saved spectator token."""
+        with self._lock:
+            if token:
+                for spec in self.spectators.values():
+                    if secrets.compare_digest(spec.token, token):
+                        spec.connected = True
+                        spec.last_seen = time.time()
+                        self._bump()
+                        return spec, True
+                raise RoomError("Reconnect token does not match any spectator in this room")
+
+            self._spec_seq += 1
+            sid = f"spec{self._spec_seq}"
+            clean_name = (name or "").strip()[:16] or f"观战者 {self._spec_seq}"
+            spec = Spectator(spectator_id=sid, name=clean_name, token=secrets.token_hex(16))
+            self.spectators[sid] = spec
+            self._bump()
+            return spec, False
 
     def join(self, name: Optional[str] = None, token: Optional[str] = None) -> Tuple[RoomSeat, bool]:
         """Join room as a new player (in lobby) or seamlessly reconnect via saved token (any status)."""
@@ -144,7 +234,12 @@ class Room:
             self._seat_seq += 1
             pid = f"p{self._seat_seq}"
             clean_name = (name or "").strip() or f"Player {self._seat_seq}"
-            seat = RoomSeat(player_id=pid, name=clean_name, token=secrets.token_hex(16))
+            seat = RoomSeat(
+                player_id=pid,
+                name=clean_name,
+                token=secrets.token_hex(16),
+                color=self._next_available_color(),
+            )
             self.seats.append(seat)
             self._bump()
             return seat, False
@@ -160,16 +255,112 @@ class Room:
 
     def leave(self, player_id: str) -> None:
         with self._lock:
+            if player_id in self.spectators:
+                del self.spectators[player_id]
+                self._bump()
+                return
             seat = self._find_seat_by_id(player_id)
             if seat is None:
                 return
             if self.status == "lobby":
                 self.seats = [s for s in self.seats if s.player_id != player_id]
+                if self.first_player_id == player_id:
+                    self.first_player_id = None
                 if self.seats and self.host_player_id == player_id:
                     self.host_player_id = self.seats[0].player_id
             else:
                 seat.connected = False
             self._bump()
+
+    def pick_color(self, player_id: str, color: str) -> None:
+        with self._lock:
+            if self.status != "lobby":
+                raise RoomError("Cannot change color after game has started")
+            if color not in DEFAULT_PLAYER_COLORS:
+                raise RoomError(f"Unsupported color: {color}")
+            seat = self._find_seat_by_id(player_id)
+            if seat is None:
+                raise RoomError("Only seated players can pick a color")
+            for other in self.seats:
+                if other.player_id != player_id and other.color == color:
+                    raise RoomError("That color is already taken by another player")
+            seat.color = color
+            self._bump()
+
+    def set_first_player(self, host_id: str, target_player_id: Optional[str]) -> None:
+        with self._lock:
+            if host_id != self.host_player_id:
+                raise RoomError("Only the host can choose the first player")
+            if self.status != "lobby":
+                raise RoomError("Cannot change first player after game has started")
+            if target_player_id in (None, "", "random"):
+                self.first_player_id = None
+            else:
+                if self._find_seat_by_id(target_player_id) is None:
+                    raise RoomError(f"Unknown seat: {target_player_id}")
+                self.first_player_id = target_player_id
+            self._bump()
+
+    def push_chat(self, sender_id: str, is_spectator: bool, text: str) -> Dict[str, Any]:
+        clean = (text or "").strip()[:200]
+        if not clean:
+            raise RoomError("Chat message cannot be empty")
+        with self._lock:
+            if is_spectator:
+                spec = self.spectators.get(sender_id)
+                if spec is None:
+                    raise RoomError("Unknown spectator")
+                name, color = spec.name, "slate"
+            else:
+                seat = self._find_seat_by_id(sender_id)
+                if seat is None:
+                    raise RoomError("Unknown player")
+                name, color = seat.name, seat.color
+            item = {
+                "id": self._next_chat_id,
+                "sender_id": sender_id,
+                "name": name,
+                "color": color,
+                "is_spectator": is_spectator,
+                "text": clean,
+                "ts": round(time.time(), 2),
+            }
+            self._next_chat_id += 1
+            self.chat_messages.append(item)
+            if len(self.chat_messages) > 60:
+                self.chat_messages = self.chat_messages[-60:]
+            self._bump()
+            return item
+
+    def push_emote(self, sender_id: str, is_spectator: bool, emote: str) -> Dict[str, Any]:
+        if emote not in ALLOWED_EMOTES:
+            raise RoomError(f"Unsupported emote: {emote}")
+        with self._lock:
+            if is_spectator:
+                spec = self.spectators.get(sender_id)
+                if spec is None:
+                    raise RoomError("Unknown spectator")
+                name, color = spec.name, "slate"
+            else:
+                seat = self._find_seat_by_id(sender_id)
+                if seat is None:
+                    raise RoomError("Unknown player")
+                name, color = seat.name, seat.color
+            item = {
+                "id": self._next_emote_id,
+                "sender_id": sender_id,
+                "name": name,
+                "color": color,
+                "is_spectator": is_spectator,
+                "emote": emote,
+                "ts": round(time.time(), 2),
+            }
+            self._next_emote_id += 1
+            self.recent_emotes.append(item)
+            if len(self.recent_emotes) > 12:
+                self.recent_emotes = self.recent_emotes[-12:]
+            self._bump()
+            return item
 
     def update_config(self, host_id: str, updates: Dict[str, Any]) -> None:
         with self._lock:
@@ -229,13 +420,27 @@ class Room:
                 raise RoomError("Need 2 to 4 players to start")
 
             rng = random.Random(seed)
-            ordered_seats, roll_history = _roll_opening_order(self.seats, rng)
-            self.seats = ordered_seats
-            self.opening_rolls = roll_history
+            if self.first_player_id and any(s.player_id == self.first_player_id for s in self.seats):
+                idx = next(i for i, s in enumerate(self.seats) if s.player_id == self.first_player_id)
+                self.seats = self.seats[idx:] + self.seats[:idx]
+                self.opening_rolls = []
+            else:
+                ordered_seats, roll_history = _roll_opening_order(self.seats, rng)
+                self.seats = ordered_seats
+                self.opening_rolls = roll_history
             players = [(s.player_id, s.name) for s in self.seats]
-            self.game = CatanGame(players=players, config=self.config, seed=seed)
+            player_colors = {s.player_id: s.color for s in self.seats}
+            self.game = CatanGame(
+                players=players,
+                config=self.config,
+                seed=seed,
+                player_colors=player_colors,
+            )
             self.status = "playing"
             self.turn_started_at = time.time()
+            self._roll_wait_turn = -1
+            self._roll_reminder_sent = False
+            self.roll_reminder = None
             self._bump()
 
     def handle_action(
@@ -314,9 +519,25 @@ class Room:
 
             if g.turn_number != prev_turn:
                 self.turn_started_at = now_ts
+            if g.phase != Phase.PRE_ROLL:
+                self.roll_reminder = None
             if g.phase == Phase.GAME_OVER:
                 self.status = "finished"
             self._bump(now_ts)
+
+    def handle_dev_action(self, player_id: str, kind: str) -> None:
+        """Local dev helpers: quick-skip setup or grant resources."""
+        with self._lock:
+            if self.game is None or self.status != "playing":
+                raise RoomError("Game is not currently active")
+            if kind == "quick_start":
+                self.game.dev_quick_start()
+                self.turn_started_at = time.time()
+            elif kind == "fill_resources":
+                self.game.dev_grant_resources(player_id, amount_each=2)
+            else:
+                raise RoomError(f"Unknown dev action: {kind}")
+            self._bump()
 
     # ------------------------------------------------------------------
     # Watchdog tick: trade expiration + minimal disconnect autopilot
@@ -393,8 +614,36 @@ class Room:
             self.status = "finished"
         return True
 
+    def _sync_roll_reminder(self, now_ts: float) -> bool:
+        """Send a single gentle reminder after 30s of inactivity in PRE_ROLL (relaxed mode)."""
+        g = self.game
+        if g is None or g.phase != Phase.PRE_ROLL:
+            if self.roll_reminder is not None:
+                self.roll_reminder = None
+                return True
+            return False
+
+        if self._roll_wait_turn != g.turn_number:
+            self._roll_wait_turn = g.turn_number
+            self._roll_wait_started = now_ts
+            self._roll_reminder_sent = False
+            self.roll_reminder = None
+            return False
+
+        if not self._roll_reminder_sent and (now_ts - self._roll_wait_started) >= ROLL_REMINDER_SEC:
+            self._roll_reminder_sent = True
+            self._roll_reminder_seq += 1
+            self.roll_reminder = {
+                "id": self._roll_reminder_seq,
+                "turn": g.turn_number,
+                "player_id": g.current_player_id,
+                "name": g.current_player.name,
+            }
+            return True
+        return False
+
     def tick(self, now: Optional[float] = None) -> bool:
-        """Advance timers (trade expiration + minimal autopilot). Returns True if state changed."""
+        """Advance timers (trade expiration + roll reminder + minimal autopilot). Returns True if state changed."""
         now_ts = time.time() if now is None else now
         with self._lock:
             if self.game is None or self.status != "playing":
@@ -408,6 +657,9 @@ class Room:
             if open_after != open_before:
                 changed = True
 
+            if self._sync_roll_reminder(now_ts):
+                changed = True
+
             if self._run_minimal_autopilot_step(now_ts):
                 changed = True
 
@@ -418,22 +670,32 @@ class Room:
     # ------------------------------------------------------------------
     # Projection & SSE pub/sub
     # ------------------------------------------------------------------
-    def project_for(self, viewer_id: Optional[str], now: Optional[float] = None) -> Dict[str, Any]:
+    def project_for(
+        self,
+        viewer_id: Optional[str],
+        now: Optional[float] = None,
+        is_spectator: bool = False,
+    ) -> Dict[str, Any]:
         with self._lock:
             now_ts = time.time() if now is None else now
             turn_remaining = None
             if self.status == "playing" and self.turn_timeout_sec is not None:
                 turn_remaining = max(0.0, round(self.turn_timeout_sec - (now_ts - self.turn_started_at), 1))
 
+            game_viewer = None if is_spectator else viewer_id
             return {
                 "room_code": self.room_code,
                 "status": self.status,
                 "version": self.version,
                 "host_player_id": self.host_player_id,
+                "first_player_id": self.first_player_id,
+                "available_colors": list(DEFAULT_PLAYER_COLORS),
                 "viewer_id": viewer_id,
+                "is_spectator": is_spectator,
                 "max_players": self.max_players,
                 "turn_timeout_sec": self.turn_timeout_sec,
                 "turn_remaining_sec": turn_remaining,
+                "roll_reminder": dict(self.roll_reminder) if self.roll_reminder else None,
                 "config": {
                     "mode": self.config.mode,
                     "victory_points": self.config.victory_points,
@@ -446,32 +708,46 @@ class Room:
                     "max_offers_per_turn": self.config.max_offers_per_turn,
                 },
                 "seats": [s.to_public_dict() for s in self.seats],
+                "spectators": [sp.to_public_dict() for sp in self.spectators.values()],
+                "chat": list(self.chat_messages),
+                "recent_emotes": list(self.recent_emotes),
                 "opening_rolls": list(self.opening_rolls),
-                "game": project_game_state(self.game, viewer_id, now=now_ts) if self.game else None,
+                "game": project_game_state(self.game, game_viewer, now=now_ts) if self.game else None,
             }
 
-    def subscribe(self, player_id: str) -> queue.Queue:
+    def subscribe(self, principal_id: str) -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=32)
         with self._lock:
-            self._subscribers.setdefault(player_id, []).append(q)
-            seat = self._find_seat_by_id(player_id)
+            self._subscribers.setdefault(principal_id, []).append(q)
+            seat = self._find_seat_by_id(principal_id)
             if seat and not seat.connected:
                 seat.connected = True
                 seat.last_seen = time.time()
                 self._bump()
+            elif principal_id in self.spectators:
+                spec = self.spectators[principal_id]
+                if not spec.connected:
+                    spec.connected = True
+                    spec.last_seen = time.time()
+                    self._bump()
         return q
 
-    def unsubscribe(self, player_id: str, q: queue.Queue) -> None:
+    def unsubscribe(self, principal_id: str, q: queue.Queue) -> None:
         with self._lock:
-            lst = self._subscribers.get(player_id)
+            lst = self._subscribers.get(principal_id)
             if lst and q in lst:
                 lst.remove(q)
             if lst is not None and not lst:
-                self._subscribers.pop(player_id, None)
-                seat = self._find_seat_by_id(player_id)
+                self._subscribers.pop(principal_id, None)
+                seat = self._find_seat_by_id(principal_id)
                 if seat and seat.connected:
                     seat.connected = False
                     self._bump()
+                elif principal_id in self.spectators:
+                    spec = self.spectators[principal_id]
+                    if spec.connected:
+                        spec.connected = False
+                        self._bump()
 
     def _notify_subscribers(self) -> None:
         for pid, queues in list(self._subscribers.items()):
@@ -543,6 +819,29 @@ class RoomManager:
     def room_count(self) -> int:
         with self._lock:
             return len(self._rooms)
+
+    def list_open_rooms(self) -> List[Dict[str, Any]]:
+        """Return public summary of active rooms for the lobby browser."""
+        with self._lock:
+            rooms = list(self._rooms.values())
+        out: List[Dict[str, Any]] = []
+        for r in rooms:
+            with r._lock:
+                host = r._find_seat_by_id(r.host_player_id)
+                out.append(
+                    {
+                        "room_code": r.room_code,
+                        "status": r.status,
+                        "host_name": host.name if host else "房主",
+                        "players_count": len(r.seats),
+                        "max_players": r.max_players,
+                        "spectators_count": len(r.spectators),
+                        "mode": r.config.mode,
+                        "victory_points": r.config.victory_points,
+                    }
+                )
+        out.sort(key=lambda item: (item["status"] != "lobby", -item["players_count"], item["room_code"]))
+        return out
 
     def tick_all(self, now: Optional[float] = None) -> None:
         now_ts = time.time() if now is None else now

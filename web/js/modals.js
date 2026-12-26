@@ -3,7 +3,7 @@
  * Development Cards, Robber Steal target selection, and Final Scores (Fig 6).
  */
 
-import { HUD_SVG } from "./icons.js";
+import { DEV_CARD_IMG, HUD_SVG } from "./icons.js";
 import { DEV_CARD_META, PLAYER_COLORS, RESOURCE_META, RESOURCES, formatBundle, formatBundleHtml } from "./theme.js";
 
 function esc(str) {
@@ -400,15 +400,17 @@ export class ModalManager {
       if (ready === 0 && locked === 0) continue;
       const canPlay = playableSet.has(ctype);
       html += `
-        <div class="trade-alert-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong style="display:flex;align-items:center;gap:5px;">
-              ${DEV_ICON_MAP[ctype] || HUD_SVG.dev}
-              ${meta.label}（可用 ${ready}${locked ? ` · 本回合新购 ${locked}` : ""}）
-            </strong>
-            ${ctype !== "victory_point" ? `<button class="btn btn-teal btn-sm" data-play-dev="${ctype}" ${!canPlay ? "disabled" : ""}>打出</button>` : `<span style="color:#0f6e62;font-weight:800;">自动计分</span>`}
+        <div class="trade-alert-card dev-card-item">
+          <img src="${DEV_CARD_IMG[ctype] || "/assets/opt/dev-card.webp"}" class="dev-card-thumb" alt="${meta.label}" decoding="async" draggable="false" />
+          <div class="dev-card-body">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <strong>
+                ${meta.label}（可用 ${ready}${locked ? ` · 本回合新购 ${locked}` : ""}）
+              </strong>
+              ${ctype !== "victory_point" ? `<button class="btn btn-teal btn-sm" data-play-dev="${ctype}" ${!canPlay ? "disabled" : ""}>打出</button>` : `<span style="color:#0f6e62;font-weight:800;">自动计分</span>`}
+            </div>
+            <div style="font-size:11px;color:#6c5b43;margin-top:4px;">${meta.desc}</div>
           </div>
-          <div style="font-size:11px;color:#6c5b43;margin-top:4px;">${meta.desc}</div>
         </div>
       `;
     }
@@ -539,6 +541,7 @@ export class ModalManager {
 
     this.box.innerHTML = `
       <div style="text-align:center;">
+        <img src="/assets/opt/victory-banner.webp" class="victory-banner-img" alt="胜利" decoding="async" draggable="false" />
         <div class="ribbon-title">终局得分榜 · Final Scores</div>
       </div>
       <div class="ornament-divider">◆</div>

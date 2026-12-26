@@ -4,17 +4,26 @@
  */
 
 const SESSION_KEY = "catan_session_v1";
+const URL_PARAMS = new URLSearchParams(window.location.search);
+export const FORCE_NEW_SESSION = URL_PARAMS.has("new");
+export const DEV_MODE = URL_PARAMS.has("dev");
 
 export function saveSession(session) {
   try {
-    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    if (!FORCE_NEW_SESSION) {
+      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    }
   } catch (_) {}
 }
 
 export function loadSession() {
   try {
-    const raw = localStorage.getItem(SESSION_KEY);
-    return raw ? JSON.parse(raw) : null;
+    const ss = sessionStorage.getItem(SESSION_KEY);
+    if (ss) return JSON.parse(ss);
+    if (FORCE_NEW_SESSION) return null;
+    const ls = localStorage.getItem(SESSION_KEY);
+    return ls ? JSON.parse(ls) : null;
   } catch (_) {
     return null;
   }
@@ -22,7 +31,10 @@ export function loadSession() {
 
 export function clearSession() {
   try {
-    localStorage.removeItem(SESSION_KEY);
+    sessionStorage.removeItem(SESSION_KEY);
+    if (!FORCE_NEW_SESSION) {
+      localStorage.removeItem(SESSION_KEY);
+    }
   } catch (_) {}
 }
 
@@ -43,9 +55,16 @@ async function apiJson(method, path, body = null, token = null) {
 }
 
 export const api = {
+  listRooms: () => apiJson("GET", "/api/rooms"),
   createRoom: (name, config) => apiJson("POST", "/api/rooms", { name, config }),
   joinRoom: (code, name, token = null) =>
     apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/join`, token ? { token } : { name }),
+  spectateRoom: (code, name, token = null) =>
+    apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/spectate`, token ? { token } : { name }),
+  pickColor: (code, token, color) =>
+    apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/color`, { color }, token),
+  setFirstPlayer: (code, token, playerId) =>
+    apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/first_player`, { player_id: playerId }, token),
   updateConfig: (code, token, config) =>
     apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/config`, { config }, token),
   startGame: (code, token) =>
@@ -61,6 +80,12 @@ export const api = {
     apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/leave`, {}, token),
   sendAction: (code, token, action, payload = {}) =>
     apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/action`, { action, ...payload }, token),
+  sendChat: (code, token, text) =>
+    apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/chat`, { text }, token),
+  sendEmote: (code, token, emote) =>
+    apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/emote`, { emote }, token),
+  sendDev: (code, token, kind) =>
+    apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/dev`, { kind }, token),
   fetchState: (code, token) =>
     apiJson("GET", `/api/rooms/${encodeURIComponent(code)}/state?token=${encodeURIComponent(token)}`),
 };

@@ -213,6 +213,83 @@ class TestLiveHTTPAndSSE(unittest.TestCase):
         self.assertGreaterEqual(len(received_versions), 2)
         self.assertGreater(received_versions[-1], received_versions[0])
 
+    def test_color_first_player_roll_reminder_spectator_chat_emotes_and_dev(self):
+        # 1. Create room & verify open rooms list
+        status, r1 = _http_json(self.port, "POST", "/api/rooms", {"name": "Alice"})
+        self.assertEqual(status, 201)
+        code, t1 = r1["room_code"], r1["token"]
+
+        status, rooms_res = _http_json(self.port, "GET", "/api/rooms")
+        self.assertEqual(status, 200)
+        self.assertTrue(any(r["room_code"] == code for r in rooms_res["rooms"]))
+
+        # 2. Bob joins, picks purple, host sets Bob as first player
+        status, r2 = _http_json(self.port, "POST", f"/api/rooms/{code}/join", {"name": "Bob"})
+        self.assertEqual(status, 200)
+        t2, p2 = r2["token"], r2["player_id"]
+
+        status, picked = _http_json(self.port, "POST", f"/api/rooms/{code}/color", {"color": "purple"}, token=t2)
+        self.assertEqual(status, 200)
+        p2_seat = next(s for s in picked["state"]["seats"] if s["player_id"] == p2)
+        self.assertEqual(p2_seat["color"], "purple")
+
+        status, fp = _http_json(self.port, "POST", f"/api/rooms/{code}/first_player", {"player_id": p2}, token=t1)
+        self.assertEqual(status, 200)
+        self.assertEqual(fp["state"]["first_player_id"], p2)
+
+        # 3. Spectator joins, sends chat & floating emote
+        status, sp = _http_json(self.port, "POST", f"/api/rooms/{code}/spectate", {"name": "Watcher"})
+        self.assertEqual(status, 200)
+        self.assertTrue(sp["is_spectator"])
+        tspec = sp["token"]
+
+        status, ch = _http_json(self.port, "POST", f"/api/rooms/{code}/chat", {"text": "加油！"}, token=tspec)
+        self.assertEqual(status, 200)
+        self.assertEqual(ch["state"]["chat"][-1]["text"], "加油！")
+        self.assertTrue(ch["state"]["chat"][-1]["is_spectator"])
+
+        status, em = _http_json(self.port, "POST", f"/api/rooms/{code}/emote", {"emote": "🔥"}, token=tspec)
+        self.assertEqual(status, 200)
+        self.assertEqual(em["state"]["recent_emotes"][-1]["emote"], "🔥")
+
+        # 4. Start game -> Bob goes first with purple color; spectator sees zero private resources
+        status, started = _http_json(self.port, "POST", f"/api/rooms/{code}/start", {"seed": 42}, token=t1)
+        self.assertEqual(status, 200)
+        self.assertEqual(started["state"]["game"]["current_player_id"], p2)
+        p2_game = next(p for p in started["state"]["game"]["players"] if p["player_id"] == p2)
+        self.assertEqual(p2_game["color"], "purple")
+
+        status, spec_st = _http_json(self.port, "GET", f"/api/rooms/{code}/state", token=tspec)
+        self.assertEqual(status, 200)
+        self.assertTrue(spec_st["state"]["is_spectator"])
+        for p in spec_st["state"]["game"]["players"]:
+            self.assertNotIn("resources", p)
+            self.assertNotIn("dev_cards", p)
+
+        # 5. Dev quick_start + fill_resources + monotonic event seq + 30s roll reminder
+        status, qs = _http_json(self.port, "POST", f"/api/rooms/{code}/dev", {"kind": "quick_start"}, token=t1)
+        self.assertEqual(status, 200)
+        self.assertEqual(qs["state"]["game"]["phase"], "PRE_ROLL")
+        self.assertGreater(qs["state"]["game"]["event_seq"], 0)
+        seqs = [e["seq"] for e in qs["state"]["game"]["event_log"]]
+        self.assertEqual(seqs, sorted(seqs))
+
+        status, filled = _http_json(self.port, "POST", f"/api/rooms/{code}/dev", {"kind": "fill_resources"}, token=t1)
+        self.assertEqual(status, 200)
+
+        # Verify 30s roll reminder fires once per turn and is not reset by chat
+        room = self.server.room_manager.get_room(code)
+        room.tick(now=1000.0)
+        self.assertIsNone(room.roll_reminder)
+        room.push_chat(p2, False, "thinking...")
+        room.tick(now=1025.0)
+        self.assertIsNone(room.roll_reminder)
+        self.assertTrue(room.tick(now=1031.0))
+        self.assertIsNotNone(room.roll_reminder)
+        self.assertEqual(room.roll_reminder["player_id"], p2)
+        # Should not fire a second time in same turn
+        self.assertFalse(room.tick(now=1065.0))
+
 
 if __name__ == "__main__":
     unittest.main()

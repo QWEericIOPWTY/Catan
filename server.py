@@ -120,6 +120,9 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
                 return
 
             parts = [p for p in path.split("/") if p]
+            if parts == ["api", "rooms"]:
+                self._send_json(HTTPStatus.OK, {"ok": True, "rooms": self.room_manager.list_open_rooms()})
+                return
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "rooms":
                 code, sub = parts[2], parts[3]
                 if sub == "state":
@@ -138,7 +141,7 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
     def _handle_get_state(self, code: str, query: Dict[str, list]) -> None:
         room = self.room_manager.get_room(code)
         token = self._extract_token(query)
-        seat = room.authenticate(token)
+        principal_id, is_spec, _name, _color = room.authenticate_any(token)
 
         # Optional long-poll support: wait briefly if client already has current version
         since_raw = query.get("since_version")
@@ -150,7 +153,7 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
             except ValueError:
                 since_ver, wait_sec = -1, 0.0
             if room.version <= since_ver and wait_sec > 0:
-                q = room.subscribe(seat.player_id)
+                q = room.subscribe(principal_id)
                 try:
                     if room.version <= since_ver:
                         try:
@@ -158,14 +161,17 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
                         except queue.Empty:
                             pass
                 finally:
-                    room.unsubscribe(seat.player_id, q)
+                    room.unsubscribe(principal_id, q)
 
-        self._send_json(HTTPStatus.OK, {"ok": True, "state": room.project_for(seat.player_id)})
+        self._send_json(
+            HTTPStatus.OK,
+            {"ok": True, "state": room.project_for(principal_id, is_spectator=is_spec)},
+        )
 
     def _handle_sse(self, code: str, query: Dict[str, list]) -> None:
         room = self.room_manager.get_room(code)
         token = self._extract_token(query)
-        seat = room.authenticate(token)
+        principal_id, is_spec, _name, _color = room.authenticate_any(token)
 
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -174,13 +180,13 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
 
-        q = room.subscribe(seat.player_id)
+        q = room.subscribe(principal_id)
         try:
             # Push initial snapshot immediately upon connect
             last_sent = -1
             while True:
                 if room.version != last_sent:
-                    snapshot = room.project_for(seat.player_id)
+                    snapshot = room.project_for(principal_id, is_spectator=is_spec)
                     last_sent = snapshot["version"]
                     msg = f"event: state\ndata: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
                     self.wfile.write(msg.encode("utf-8"))
@@ -194,7 +200,7 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
         finally:
-            room.unsubscribe(seat.player_id, q)
+            room.unsubscribe(principal_id, q)
 
     def _serve_static(self, path: str) -> None:
         rel = "index.html" if path in ("", "/") else path.lstrip("/")
@@ -209,10 +215,15 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
             return
         data = target.read_bytes()
         ctype, _ = mimetypes.guess_type(str(target))
+        if not ctype and target.suffix.lower() == ".webp":
+            ctype = "image/webp"
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", ctype or "application/octet-stream")
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-cache")
+        if rel.startswith("assets/"):
+            self.send_header("Cache-Control", "public, max-age=604800, immutable")
+        else:
+            self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(data)
 
@@ -258,17 +269,53 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
                             "room_code": room.room_code,
                             "player_id": seat.player_id,
                             "token": seat.token,
+                            "is_spectator": False,
                             "reconnected": reconnected,
-                            "state": room.project_for(seat.player_id),
+                            "state": room.project_for(seat.player_id, is_spectator=False),
+                        },
+                    )
+                    return
+
+                if sub == "spectate":
+                    token = self._extract_token(query, body)
+                    spec, reconnected = room.join_spectator(name=body.get("name"), token=token)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "room_code": room.room_code,
+                            "player_id": spec.spectator_id,
+                            "token": spec.token,
+                            "is_spectator": True,
+                            "reconnected": reconnected,
+                            "state": room.project_for(spec.spectator_id, is_spectator=True),
                         },
                     )
                     return
 
                 token = self._extract_token(query, body)
+                if sub in ("chat", "emote", "leave"):
+                    principal_id, is_spec, _name, _color = room.authenticate_any(token)
+                    if sub == "chat":
+                        room.push_chat(principal_id, is_spec, str(body.get("text") or ""))
+                    elif sub == "emote":
+                        room.push_emote(principal_id, is_spec, str(body.get("emote") or ""))
+                    elif sub == "leave":
+                        room.leave(principal_id)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "state": room.project_for(principal_id, is_spectator=is_spec)},
+                    )
+                    return
+
                 seat = room.authenticate(token)
 
                 if sub == "config":
                     room.update_config(seat.player_id, body.get("config", body))
+                elif sub == "color":
+                    room.pick_color(seat.player_id, str(body.get("color") or ""))
+                elif sub == "first_player":
+                    room.set_first_player(seat.player_id, body.get("player_id"))
                 elif sub == "start":
                     room.start_game(seat.player_id, seed=body.get("seed"))
                 elif sub == "autopilot":
@@ -277,11 +324,11 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
                         str(body["target_player_id"]),
                         bool(body["enabled"]),
                     )
-                elif sub == "leave":
-                    room.leave(seat.player_id)
                 elif sub == "action":
                     action = str(body.get("action") or "")
                     room.handle_action(seat.player_id, action, body)
+                elif sub == "dev":
+                    room.handle_dev_action(seat.player_id, str(body.get("kind") or ""))
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unknown room endpoint"})
                     return

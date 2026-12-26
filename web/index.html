@@ -78,7 +78,20 @@
         <label class="field-label">你的昵称
           <input id="join-name" type="text" maxlength="16" placeholder="例如：Nox" />
         </label>
-        <button id="btn-join-room" class="btn btn-teal btn-block">加入房间</button>
+        <div class="join-btn-row">
+          <button id="btn-join-room" class="btn btn-teal" style="flex:2;">加入房间</button>
+          <button id="btn-spectate-room" class="btn btn-parchment" style="flex:1;">观战</button>
+        </div>
+
+        <div class="open-rooms-box">
+          <div class="open-rooms-head">
+            <span>在线房间列表</span>
+            <button id="btn-refresh-rooms" class="btn btn-ghost btn-sm" type="button">刷新</button>
+          </div>
+          <div id="open-rooms-list" class="open-rooms-list">
+            <div class="muted-tip">暂无在线房间</div>
+          </div>
+        </div>
       </div>
 
       <div id="lobby-error" class="error-toast hidden"></div>
@@ -102,6 +115,18 @@
         <div class="seats-title">已入座玩家（<span id="wait-seat-count">0</span>/<span id="wait-max-players">4</span>）</div>
         <div id="wait-seats-list" class="seats-list"></div>
       </div>
+
+      <div id="wait-color-wrap" class="wait-option-row">
+        <span class="wait-opt-label">选择你的颜色</span>
+        <div id="wait-color-picker" class="color-picker-row"></div>
+      </div>
+
+      <div id="wait-first-player-wrap" class="wait-option-row hidden">
+        <span class="wait-opt-label">先手顺序（房主）</span>
+        <select id="wait-first-player" class="wait-select"></select>
+      </div>
+
+      <div id="wait-spectators-tip" class="muted-tip hidden"></div>
 
       <div class="waiting-actions">
         <button id="btn-start-game" class="btn btn-teal btn-block hidden">开始游戏（掷骰排座）</button>
@@ -150,10 +175,46 @@
             <button id="btn-zoom-in" class="icon-btn" title="放大">＋</button>
             <button id="btn-zoom-out" class="icon-btn" title="缩小">－</button>
             <button id="btn-zoom-reset" class="icon-btn" title="重置视角">⌖</button>
-            <button id="btn-toggle-log" class="icon-btn" title="事件日志">≡</button>
+            <button id="btn-toggle-log" class="icon-btn" title="战报">≡</button>
+            <button id="btn-toggle-chat" class="icon-btn icon-btn-chat" title="聊天">
+              💬<span id="chat-badge-btn" class="chat-badge hidden">0</span>
+            </button>
           </div>
         </div>
       </div>
+
+      <!-- Spectator Banner -->
+      <div id="spectator-bar" class="spectator-bar parchment-card hidden">
+        <span>👁 观战模式（已隐藏所有玩家手牌，可聊天发表情）</span>
+        <button id="btn-leave-spectate" class="btn btn-crimson btn-sm">退出观战</button>
+      </div>
+
+      <!-- Optional ?dev Quick Toolbar -->
+      <div id="dev-toolbar" class="dev-toolbar hidden">
+        <button id="btn-dev-quickstart" class="btn btn-gold btn-sm">⚡ 跳过开局</button>
+        <button id="btn-dev-fill" class="btn btn-teal btn-sm">🎁 补资源</button>
+      </div>
+
+      <!-- Floating Emotes Layer (Monopoly pattern) -->
+      <div id="emote-layer" class="emote-layer" aria-hidden="true"></div>
+
+      <!-- Quick Emote Bar -->
+      <div id="emote-bar" class="emote-bar" aria-label="快捷表情">
+        <button class="emote-btn" data-emote="👍" type="button">👍</button>
+        <button class="emote-btn" data-emote="😂" type="button">😂</button>
+        <button class="emote-btn" data-emote="😱" type="button">😱</button>
+        <button class="emote-btn" data-emote="😡" type="button">😡</button>
+        <button class="emote-btn" data-emote="🔥" type="button">🔥</button>
+        <button class="emote-btn" data-emote="🎉" type="button">🎉</button>
+        <button class="emote-btn emote-extra hidden" data-emote="😭" type="button">😭</button>
+        <button class="emote-btn emote-extra hidden" data-emote="🤝" type="button">🤝</button>
+        <button class="emote-btn emote-extra hidden" data-emote="🎲" type="button">🎲</button>
+        <button class="emote-btn emote-extra hidden" data-emote="👑" type="button">👑</button>
+        <button id="btn-emote-more" class="emote-more-btn" type="button" title="更多表情">＋</button>
+      </div>
+
+      <!-- Floating Chat Popup Preview -->
+      <div id="chat-popup" class="chat-popup hidden"></div>
 
       <!-- Fig 2 Floating Robber Event Card -->
       <div id="robber-float-card" class="robber-float-card parchment-card hidden"></div>
@@ -163,13 +224,25 @@
         <svg id="catan-svg" viewBox="-460 -420 920 840" preserveAspectRatio="xMidYMid meet"></svg>
       </div>
 
-      <!-- Right Floating Context Card (Event Log) -->
+      <!-- Right Floating Context Card (Tabbed Event Log & Chat) -->
       <div id="side-panel" class="side-panel parchment-card hidden">
         <div class="side-panel-header">
-          <span id="side-panel-title">事件日志</span>
+          <div class="side-tabs">
+            <button id="tab-side-log" class="side-tab active" type="button">战报</button>
+            <button id="tab-side-chat" class="side-tab" type="button">
+              聊天 <span id="chat-badge-tab" class="chat-badge hidden">0</span>
+            </button>
+          </div>
           <button id="btn-close-side" class="close-x">✕</button>
         </div>
-        <div id="side-panel-body" class="side-panel-body"></div>
+        <div id="pane-log" class="side-panel-body"></div>
+        <div id="pane-chat" class="side-chat-pane hidden">
+          <div id="chat-list" class="chat-list"></div>
+          <form id="chat-form" class="chat-form">
+            <input id="chat-input" type="text" maxlength="200" placeholder="发送聊天消息…" autocomplete="off" />
+            <button type="submit" class="btn btn-teal btn-sm">发送</button>
+          </form>
+        </div>
       </div>
 
       <!-- Incoming Trade Floating Alert -->

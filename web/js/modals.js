@@ -3,7 +3,8 @@
  * Development Cards, Robber Steal target selection, and Final Scores (Fig 6).
  */
 
-import { DEV_CARD_META, PLAYER_COLORS, RESOURCE_META, RESOURCES, formatBundle } from "./theme.js";
+import { HUD_SVG } from "./icons.js";
+import { DEV_CARD_META, PLAYER_COLORS, RESOURCE_META, RESOURCES, formatBundle, formatBundleHtml } from "./theme.js";
 
 function esc(str) {
   return String(str ?? "")
@@ -12,13 +13,21 @@ function esc(str) {
     .replaceAll(">", "&gt;");
 }
 
+const DEV_ICON_MAP = {
+  knight: HUD_SVG.knight,
+  victory_point: HUD_SVG.vp,
+  road_building: HUD_SVG.road,
+  year_of_plenty: HUD_SVG.bag,
+  monopoly: HUD_SVG.dev,
+};
+
 export class ModalManager {
   constructor(backdropEl, boxEl, resumeBtnEl, actions) {
     this.backdrop = backdropEl;
     this.box = boxEl;
     this.resumeBtn = resumeBtnEl;
-    this.actions = actions; // { sendAction, showToast }
-    this.currentModal = null; // { type, state }
+    this.actions = actions; // { sendAction, showToast, returnToLobby }
+    this.currentModal = null;
     this.peeking = false;
 
     this.resumeBtn.addEventListener("click", () => {
@@ -95,25 +104,29 @@ export class ModalManager {
         `;
       } else {
         bodyHtml += `
-          <div style="font-size:12px;font-weight:800;color:#6e5f48;">索要资源（Want ↓，点击增加）</div>
+          <div style="font-size:12px;font-weight:800;color:#6c5b43;">索要资源（Want ↓，点击增加）</div>
           <div class="trade-grid">
             ${RESOURCES.map((r) => `
               <button class="trade-res-btn ${st.want[r] > 0 ? "picked" : ""}" data-want="${r}">
-                <div style="font-size:18px;">${RESOURCE_META[r].icon}</div>
+                ${RESOURCE_META[r].svg}
                 <div>${RESOURCE_META[r].label}</div>
-                <div style="color:#0f6b5e;">+${st.want[r]}</div>
+                <div style="color:#0f6e62;">↓ +${st.want[r]}</div>
               </button>
             `).join("")}
           </div>
-          <div class="trade-tray">索要：${formatBundle(st.want)}</div>
+          <div class="trade-tray"><span>索要：</span>${formatBundleHtml(st.want)}</div>
 
-          <div style="display:flex;justify-content:center;gap:8px;margin:10px 0;">
+          <div class="ornament-divider">◆</div>
+
+          <div style="display:flex;justify-content:center;align-items:center;gap:10px;margin:8px 0;">
             <button id="t-reset" class="btn btn-ghost btn-sm">清空</button>
-            <button id="t-submit-offer" class="btn btn-teal">发起报价 ⇅ (${g.offers_created_this_turn}/${g.config.max_offers_per_turn})</button>
+            <button id="t-submit-offer" class="btn btn-teal btn-hex-cta">发起报价 ⇅ (${g.offers_created_this_turn}/${g.config.max_offers_per_turn})</button>
           </div>
 
-          <div class="trade-tray">给出：${formatBundle(st.give)}</div>
-          <div style="font-size:12px;font-weight:800;color:#6e5f48;margin-top:6px;">你的手牌（点击加入给出 ↑，实时预览变动）</div>
+          <div class="ornament-divider">◆</div>
+
+          <div class="trade-tray"><span>给出：</span>${formatBundleHtml(st.give)}</div>
+          <div style="font-size:12px;font-weight:800;color:#6c5b43;margin-top:6px;">你的手牌（点击加入给出 ↑，实时预览变动）</div>
           <div class="trade-grid">
             ${RESOURCES.map((r) => {
               const cur = me.resources[r] || 0;
@@ -123,7 +136,7 @@ export class ModalManager {
               else if (after < cur) preview = `${cur}<span class="delta-down">→${after}</span>`;
               return `
                 <button class="trade-res-btn ${st.give[r] > 0 ? "picked" : ""}" data-give="${r}" ${cur <= (st.give[r] || 0) ? "disabled" : ""}>
-                  <div style="font-size:18px;">${RESOURCE_META[r].icon}</div>
+                  ${RESOURCE_META[r].svg}
                   <div class="res-count">${preview}</div>
                 </button>
               `;
@@ -132,14 +145,16 @@ export class ModalManager {
         `;
       }
 
-      // Open offers list
       const openOffers = (g.trade_offers || []).filter((o) => o.status === "open");
       if (openOffers.length) {
-        bodyHtml += `<div style="margin-top:12px;font-size:13px;font-weight:800;">当前进行中的报价</div>`;
+        bodyHtml += `<div class="ornament-divider">◆</div><div style="font-size:13px;font-weight:800;">当前进行中的报价</div>`;
         for (const o of openOffers) {
           const initP = g.players.find((p) => p.player_id === o.initiator_id);
           bodyHtml += `<div class="trade-alert-card" style="margin-top:6px;">
-            <div><strong>${esc(initP?.name)}</strong> 给出 ${formatBundle(o.give)} 换取 ${formatBundle(o.want)} <span style="color:#6e5f48;">(${o.expires_in_sec}s)</span></div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px;">
+              <strong>${esc(initP?.name)}</strong> 给出 ${formatBundleHtml(o.give)} 换取 ${formatBundleHtml(o.want)}
+              <span style="color:#6c5b43;">(${o.expires_in_sec}s)</span>
+            </div>
             <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;">`;
           if (o.initiator_id === me.player_id) {
             for (const [pid, resp] of Object.entries(o.responses)) {
@@ -150,7 +165,7 @@ export class ModalManager {
                 const co = o.counter_offers[pid];
                 bodyHtml += `<button class="btn btn-gold btn-sm" data-confirm-offer="${o.offer_id}" data-cp="${pid}">接受 ${esc(op?.name)} 还价 (${formatBundle(co.give)}→${formatBundle(co.want)})</button>`;
               } else {
-                bodyHtml += `<span style="font-size:11px;color:#6e5f48;">${esc(op?.name)}: ${resp === "rejected" ? "已拒" : "思考中"}</span>`;
+                bodyHtml += `<span style="font-size:11px;color:#6c5b43;">${esc(op?.name)}: ${resp === "rejected" ? "已拒" : "思考中"}</span>`;
               }
             }
             bodyHtml += `<button class="btn btn-ghost btn-sm" data-cancel-offer="${o.offer_id}">撤销</button>`;
@@ -165,7 +180,7 @@ export class ModalManager {
     } else {
       // SUPPLY (Bank / Port 4:1, 3:1, 2:1)
       bodyHtml += `
-        <div style="font-size:12px;font-weight:800;color:#6e5f48;">1. 选择你要交出的资源（已自动识别港口汇率）</div>
+        <div style="font-size:12px;font-weight:800;color:#6c5b43;">1. 选择你要交出的资源（已自动识别港口汇率）</div>
         <div class="trade-grid">
           ${RESOURCES.map((r) => {
             const rate = me.bank_rates[r];
@@ -173,30 +188,33 @@ export class ModalManager {
             const ok = cur >= rate && isMyTurnMain;
             return `
               <button class="trade-res-btn ${st.bankGive === r ? "picked" : ""}" data-bgive="${r}" ${!ok ? "disabled" : ""}>
-                <div style="font-size:18px;">${RESOURCE_META[r].icon}</div>
+                ${RESOURCE_META[r].svg}
                 <div>${rate}:1</div>
-                <div style="font-size:11px;color:#6e5f48;">余 ${cur}</div>
+                <div style="font-size:11px;color:#6c5b43;">余 ${cur}</div>
               </button>
             `;
           }).join("")}
         </div>
-        <div style="font-size:12px;font-weight:800;color:#6e5f48;margin-top:8px;">2. 选择从银行换取 1 张资源</div>
+        <div class="ornament-divider">◆</div>
+        <div style="font-size:12px;font-weight:800;color:#6c5b43;">2. 选择从银行换取 1 张资源</div>
         <div class="trade-grid">
           ${RESOURCES.map((r) => {
             const stock = g.config.infinite_bank ? "∞" : g.bank[r];
             const ok = isMyTurnMain && st.bankGive && st.bankGive !== r && (g.config.infinite_bank || g.bank[r] > 0);
             return `
               <button class="trade-res-btn ${st.bankReceive === r ? "picked" : ""}" data-brecv="${r}" ${!ok ? "disabled" : ""}>
-                <div style="font-size:18px;">${RESOURCE_META[r].icon}</div>
+                ${RESOURCE_META[r].svg}
                 <div>${RESOURCE_META[r].label}</div>
-                <div style="font-size:11px;color:#6e5f48;">库 ${stock}</div>
+                <div style="font-size:11px;color:#6c5b43;">库 ${stock}</div>
               </button>
             `;
           }).join("")}
         </div>
-        <button id="t-exec-bank" class="btn btn-teal btn-block" style="margin-top:10px;" ${!(isMyTurnMain && st.bankGive && st.bankReceive) ? "disabled" : ""}>
-          确认银行/港口兑换
-        </button>
+        <div style="display:flex;justify-content:center;margin-top:12px;">
+          <button id="t-exec-bank" class="btn btn-teal btn-hex-cta" ${!(isMyTurnMain && st.bankGive && st.bankReceive) ? "disabled" : ""}>
+            确认银行 / 港口兑换 ⇅
+          </button>
+        </div>
       `;
     }
 
@@ -214,7 +232,7 @@ export class ModalManager {
     this.box.querySelectorAll("[data-want]").forEach((btn) => {
       btn.onclick = () => {
         const r = btn.dataset.want;
-        st.give[r] = 0; // enforce disjoint resources
+        st.give[r] = 0;
         st.want[r] = (st.want[r] || 0) + 1;
         this.renderTrade(roomState);
       };
@@ -305,9 +323,12 @@ export class ModalManager {
 
     this.box.innerHTML = `
       <div class="modal-header">
-        <span class="modal-title">强盗来袭：请弃掉 ${need} 张手牌</span>
+        <span class="modal-title" style="display:flex;align-items:center;gap:6px;">
+          ${HUD_SVG.robber} 强盗来袭：请弃掉 ${need} 张手牌
+        </span>
         <button id="d-peek" class="btn btn-parchment btn-sm">偷看棋盘</button>
       </div>
+      <div class="ornament-divider">◆</div>
       <div class="muted-tip">掷出了 7 且你的手牌超过安全上限（已选 <strong>${total} / ${need}</strong>）</div>
       <div class="trade-grid">
         ${RESOURCES.map((r) => {
@@ -315,7 +336,7 @@ export class ModalManager {
           const p = picked[r] || 0;
           return `
             <div class="trade-res-btn">
-              <div style="font-size:18px;">${RESOURCE_META[r].icon}</div>
+              ${RESOURCE_META[r].svg}
               <div class="res-count">${cur}${p > 0 ? `<span class="delta-down">→${cur - p}</span>` : ""}</div>
               <div style="display:flex;justify-content:center;gap:4px;margin-top:4px;">
                 <button class="btn btn-ghost btn-sm" data-dminus="${r}" ${p <= 0 ? "disabled" : ""}>-</button>
@@ -364,9 +385,12 @@ export class ModalManager {
 
     let html = `
       <div class="modal-header">
-        <span class="modal-title">我的发展卡</span>
+        <span class="modal-title" style="display:flex;align-items:center;gap:6px;">
+          ${HUD_SVG.dev} 我的发展卡
+        </span>
         <button id="dev-close" class="btn btn-crimson btn-sm">✕</button>
       </div>
+      <div class="ornament-divider">◆</div>
       <div style="display:flex;flex-direction:column;gap:8px;">
     `;
 
@@ -378,10 +402,13 @@ export class ModalManager {
       html += `
         <div class="trade-alert-card">
           <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>${meta.icon} ${meta.label}（可用 ${ready}${locked ? ` · 本回合新购 ${locked}` : ""}）</strong>
-            ${ctype !== "victory_point" ? `<button class="btn btn-teal btn-sm" data-play-dev="${ctype}" ${!canPlay ? "disabled" : ""}>打出</button>` : `<span style="color:#0f6b5e;font-weight:800;">自动计分</span>`}
+            <strong style="display:flex;align-items:center;gap:5px;">
+              ${DEV_ICON_MAP[ctype] || HUD_SVG.dev}
+              ${meta.label}（可用 ${ready}${locked ? ` · 本回合新购 ${locked}` : ""}）
+            </strong>
+            ${ctype !== "victory_point" ? `<button class="btn btn-teal btn-sm" data-play-dev="${ctype}" ${!canPlay ? "disabled" : ""}>打出</button>` : `<span style="color:#0f6e62;font-weight:800;">自动计分</span>`}
           </div>
-          <div style="font-size:11px;color:#6e5f48;margin-top:3px;">${meta.desc}</div>
+          <div style="font-size:11px;color:#6c5b43;margin-top:4px;">${meta.desc}</div>
         </div>
       `;
     }
@@ -390,13 +417,12 @@ export class ModalManager {
       html += `<div class="muted-tip">你目前没有未打出的发展卡。</div>`;
     }
 
-    // Sub-picker for Year of Plenty or Monopoly
     if (st.subMode === "year_of_plenty") {
       html += `
-        <div class="trade-alert-card" style="border-color:#0f6b5e;">
+        <div class="trade-alert-card" style="border-color:#0f6e62;">
           <div><strong>选择 2 张要从银行领取的资源（已选 ${st.yopPicks.length}/2）</strong></div>
           <div class="trade-grid">
-            ${RESOURCES.map((r) => `<button class="trade-res-btn" data-yop="${r}">${RESOURCE_META[r].icon}<br/>${RESOURCE_META[r].label}</button>`).join("")}
+            ${RESOURCES.map((r) => `<button class="trade-res-btn" data-yop="${r}">${RESOURCE_META[r].svg}<div>${RESOURCE_META[r].label}</div></button>`).join("")}
           </div>
           <div style="display:flex;gap:6px;margin-top:6px;">
             <button id="yop-clear" class="btn btn-ghost btn-sm">重选</button>
@@ -406,10 +432,10 @@ export class ModalManager {
       `;
     } else if (st.subMode === "monopoly") {
       html += `
-        <div class="trade-alert-card" style="border-color:#0f6b5e;">
+        <div class="trade-alert-card" style="border-color:#0f6e62;">
           <div><strong>选择要垄断收缴的资源种类</strong></div>
           <div class="trade-grid">
-            ${RESOURCES.map((r) => `<button class="trade-res-btn ${st.monoRes === r ? "picked" : ""}" data-mono="${r}">${RESOURCE_META[r].icon}<br/>${RESOURCE_META[r].label}</button>`).join("")}
+            ${RESOURCES.map((r) => `<button class="trade-res-btn ${st.monoRes === r ? "picked" : ""}" data-mono="${r}">${RESOURCE_META[r].svg}<div>${RESOURCE_META[r].label}</div></button>`).join("")}
           </div>
           <button id="mono-go" class="btn btn-teal btn-block" style="margin-top:6px;" ${!st.monoRes ? "disabled" : ""}>发动资源垄断</button>
         </div>
@@ -468,7 +494,10 @@ export class ModalManager {
     }).join("");
 
     this.box.innerHTML = `
-      <div class="modal-header"><span class="modal-title">选择抢劫对象</span></div>
+      <div class="modal-header">
+        <span class="modal-title" style="display:flex;align-items:center;gap:6px;">${HUD_SVG.robber} 选择抢劫对象</span>
+      </div>
+      <div class="ornament-divider">◆</div>
       <div class="muted-tip">该地块相邻多位对手，请选择 1 名进行随机抽牌：</div>
       ${rows}
     `;
@@ -480,7 +509,7 @@ export class ModalManager {
     });
   }
 
-  // ==================== 5. FINAL SCORES MODAL (FIG 6) ====================
+  // ==================== 5. FINAL SCORES MODAL (FIG 6 STYLE) ====================
   openFinalScores(roomState) {
     const scores = roomState.game.final_scores;
     if (!scores) return;
@@ -490,30 +519,44 @@ export class ModalManager {
     this.backdrop.classList.remove("hidden");
 
     const ranks = ["1st", "2nd", "3rd", "4th"];
+    const diamond = (val) => (val > 0 ? `<span class="score-diamond"><span>+${val}</span></span>` : `<span style="opacity:0.45;">0</span>`);
+
     const rowsHtml = scores.map((r, idx) => `
       <div class="score-row" style="background:${PLAYER_COLORS[r.color] || "#333"};">
         <div>${ranks[idx] || idx + 1}</div>
         <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.name)}</div>
-        <div class="score-cell">${r.settlements}</div>
-        <div class="score-cell">${r.cities}</div>
-        <div class="score-cell">${r.largest_army_vp ? "+2" : "0"}</div>
-        <div class="score-cell">${r.longest_road_vp ? "+2" : "0"}</div>
-        <div class="score-cell">${r.vp_cards}</div>
-        <div class="score-cell" style="font-size:15px;">${r.total_vp}★</div>
+        <div class="score-cell">${diamond(r.settlements)}</div>
+        <div class="score-cell">${diamond(r.cities * 2)}</div>
+        <div class="score-cell">${diamond(r.largest_army_vp)}</div>
+        <div class="score-cell">${diamond(r.longest_road_vp)}</div>
+        <div class="score-cell">${diamond(r.vp_cards)}</div>
+        <div class="score-cell">
+          <div class="score-diamond score-total-diamond"><span>${r.total_vp}</span></div>
+          <div style="font-size:9px;color:#ffe59e;margin-top:2px;">★</div>
+        </div>
       </div>
     `).join("");
 
     this.box.innerHTML = `
-      <div class="modal-header">
-        <span class="modal-title">🏆 终局得分榜（Final Scores）</span>
-        <button id="fin-close" class="btn btn-parchment btn-sm">查看棋盘</button>
+      <div style="text-align:center;">
+        <div class="ribbon-title">终局得分榜 · Final Scores</div>
       </div>
+      <div class="ornament-divider">◆</div>
       <div class="score-head">
-        <div>名次</div><div style="text-align:left;">玩家</div>
-        <div>村庄</div><div>城市</div><div>军队</div><div>最长路</div><div>分卡</div><div>总分</div>
+        <div>名次</div>
+        <div style="text-align:left;">玩家</div>
+        <div title="村庄">${HUD_SVG.settlement}<br/>村庄</div>
+        <div title="城市">${HUD_SVG.city}<br/>城市</div>
+        <div title="最大军队">${HUD_SVG.knight}<br/>军队</div>
+        <div title="最长道路">${HUD_SVG.road}<br/>道路</div>
+        <div title="胜利分卡">${HUD_SVG.vp}<br/>分卡</div>
+        <div>总分</div>
       </div>
       ${rowsHtml}
-      <button id="fin-lobby" class="btn btn-teal btn-block" style="margin-top:12px;">返回大厅开新局</button>
+      <div style="display:flex;gap:8px;margin-top:12px;">
+        <button id="fin-close" class="btn btn-parchment" style="flex:1;">查看棋盘</button>
+        <button id="fin-lobby" class="btn btn-teal" style="flex:2;">返回大厅开新局</button>
+      </div>
     `;
     this.box.querySelector("#fin-close").onclick = () => this.close();
     this.box.querySelector("#fin-lobby").onclick = () => {

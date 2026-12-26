@@ -1,12 +1,13 @@
 /**
  * Main Catan frontend application controller.
- * Connects lobby, waiting room, desktop/mobile HUD, SVG board, confirm bar, and modals.
+ * Connects lobby, waiting room, heraldic desktop/mobile HUD, SVG board, confirm bar, and modals.
  */
 
 import { api, clearSession, loadSession, RealtimeClient, saveSession } from "./api.js";
 import { BoardView } from "./board_svg.js";
+import { HUD_SVG, renderDieSvg } from "./icons.js";
 import { ModalManager } from "./modals.js";
-import { BUILD_COSTS, PLAYER_COLORS, RESOURCE_META, RESOURCES, formatBundle } from "./theme.js";
+import { BUILD_COSTS, PLAYER_COLORS, RESOURCE_META, RESOURCES, formatBundleHtml } from "./theme.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -14,7 +15,7 @@ const appState = {
   session: null,      // { room_code, player_id, token }
   room: null,         // latest projected room snapshot
   buildMode: null,    // "road" | "settlement" | "city" | null
-  pendingConfirm: null, // { action, targetId, label, cost }
+  pendingConfirm: null, // { action, payload, targetId, label, cost }
   lastDiceKey: null,
   finalShown: false,
 };
@@ -33,6 +34,24 @@ function showLobbyError(id, msg) {
   if (!msg) { el.classList.add("hidden"); return; }
   el.textContent = msg;
   el.classList.remove("hidden");
+}
+
+function esc(str) {
+  return String(str ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+function renderCostIcons(costObj) {
+  let html = "";
+  for (const r of RESOURCES) {
+    const n = costObj[r] || 0;
+    for (let i = 0; i < n; i++) {
+      html += RESOURCE_META[r].svg;
+    }
+  }
+  return html;
 }
 
 async function sendAction(action, payload = {}) {
@@ -147,14 +166,13 @@ function renderWaitingRoom(snap) {
   $("wait-max-players").textContent = snap.max_players;
   $("wait-seats-list").innerHTML = snap.seats.map((s) => `
     <div class="seat-row">
-      <div><span class="seat-dot ${s.connected ? "on" : "off"}"></span>${s.name}${s.player_id === snap.host_player_id ? " 👑" : ""}</div>
-      <span style="font-size:12px;color:#6e5f48;">${s.player_id === snap.viewer_id ? "（你）" : ""}</span>
+      <div><span class="seat-dot ${s.connected ? "on" : "off"}"></span>${esc(s.name)}${s.player_id === snap.host_player_id ? " [房主]" : ""}</div>
+      <span style="font-size:12px;color:#6c5b43;">${s.player_id === snap.viewer_id ? "（你）" : ""}</span>
     </div>
   `).join("");
 
   const isHost = snap.viewer_id === snap.host_player_id;
-  const minPlayers = c.mode === "1v1_fast" ? 2 : 2;
-  const canStart = isHost && snap.seats.length >= minPlayers;
+  const canStart = isHost && snap.seats.length >= 2;
   $("btn-start-game").classList.toggle("hidden", !isHost);
   $("btn-start-game").disabled = !canStart;
   $("wait-nonhost-tip").classList.toggle("hidden", isHost);
@@ -196,9 +214,40 @@ function phaseStatusText(snap) {
     ROBBER_STEAL:             isMe ? "请选择要抢劫的相邻对手" : `等待 ${name} 选择抢劫对象…`,
     ROAD_BUILDING:            isMe ? `道路建设卡：还可免费修 ${g.road_building_remaining} 条路` : `${name} 正在使用道路建设卡…`,
     MAIN:                     isMe ? "你的主行动阶段：可自由交易、建造或结束回合" : `${name} 正在行动中…`,
-    GAME_OVER:                `🏆 对局结束！胜者：${g.players.find((p) => p.player_id === g.winner_id)?.name || ""}`,
+    GAME_OVER:                `对局结束！胜者：${g.players.find((p) => p.player_id === g.winner_id)?.name || ""}`,
   };
   return map[g.phase] || g.phase;
+}
+
+function renderRobberFloatCard(g) {
+  const card = $("robber-float-card");
+  if (g.phase !== "DISCARD" && g.phase !== "ROBBER_MOVE" && g.phase !== "ROBBER_STEAL") {
+    card.classList.add("hidden");
+    return;
+  }
+  const active = g.players.find((p) => p.player_id === g.current_player_id);
+  let desc = "";
+  if (g.phase === "DISCARD") {
+    const names = Object.entries(g.pending_discards || {})
+      .filter(([, cnt]) => cnt > 0)
+      .map(([pid, cnt]) => {
+        const p = g.players.find((x) => x.player_id === pid);
+        return `${esc(p?.name)}（需弃 ${cnt} 张）`;
+      });
+    desc = `手牌超过上限的玩家需弃掉一半资源：<br/>${names.join("、") || "处理中…"}`;
+  } else if (g.phase === "ROBBER_MOVE") {
+    desc = `等待 <strong>${esc(active?.name)}</strong> 将强盗移至新地块，封锁该地块的资源产出。`;
+  } else {
+    desc = `等待 <strong>${esc(active?.name)}</strong> 从强盗相邻的对手手中随机抽取 1 张资源。`;
+  }
+
+  card.innerHTML = `
+    <div>${HUD_SVG.robber}</div>
+    <div class="robber-float-title">强盗 · Robber</div>
+    <div class="ornament-divider">◆</div>
+    <div class="robber-float-desc">${desc}</div>
+  `;
+  card.classList.remove("hidden");
 }
 
 function renderGame() {
@@ -209,18 +258,17 @@ function renderGame() {
   const la = g.legal_actions || {};
   const isHost = snap.viewer_id === snap.host_player_id;
 
-  // Clear stale confirm if phase moved away
   const targets = getActiveBoardTargets(g);
   if (appState.pendingConfirm && !targets.ids.includes(appState.pendingConfirm.targetId)) {
     appState.pendingConfirm = null;
   }
 
-  // 1. Status banner & dice
+  // 1. Status banner & tactile SVG dice
   $("status-banner").textContent = phaseStatusText(snap);
   if (g.last_roll) {
     const key = `${g.turn_number}-${g.last_roll[0]}-${g.last_roll[1]}`;
-    $("die-1").textContent = g.last_roll[0];
-    $("die-2").textContent = g.last_roll[1];
+    $("die-1").innerHTML = renderDieSvg(g.last_roll[0], "red");
+    $("die-2").innerHTML = renderDieSvg(g.last_roll[1], "yellow");
     if (key !== appState.lastDiceKey) {
       appState.lastDiceKey = key;
       $("die-1").classList.remove("rolling");
@@ -229,37 +277,45 @@ function renderGame() {
       $("die-1").classList.add("rolling");
       $("die-2").classList.add("rolling");
     }
+  } else {
+    $("die-1").innerHTML = renderDieSvg("?", "red");
+    $("die-2").innerHTML = renderDieSvg("?", "yellow");
   }
 
-  // 2. Desktop Left Players HUD + Mobile Top Bar
+  // 2. Desktop Left Heraldic Players HUD (Fig 1 & 2) + Mobile Top Bar
   const seatMap = Object.fromEntries(snap.seats.map((s) => [s.player_id, s]));
   $("desktop-players-list").innerHTML = g.players.map((p) => {
     const isAct = p.player_id === g.current_player_id;
     const isDiscarding = g.phase === "DISCARD" && g.pending_discards[p.player_id];
     const seat = seatMap[p.player_id] || {};
     const vpDisplay = p.player_id === snap.viewer_id ? p.total_vp : p.public_vp;
+    const pColor = PLAYER_COLORS[p.color] || "#555";
+    const initial = (p.name || "?").trim().slice(0, 1).toUpperCase();
     return `
-      <div class="player-card ${isAct ? "active-turn" : ""}">
-        <div class="player-card-head">
-          <div class="player-name-ribbon" style="background:${PLAYER_COLORS[p.color]};">
-            ${p.name}${p.player_id === snap.viewer_id ? " (你)" : ""}${!seat.connected ? " [离线]" : ""}
-          </div>
-          <div class="vp-diamond" title="胜利分">${vpDisplay}</div>
+      <div class="player-herald ${isAct ? "active-turn" : ""}">
+        <div class="hex-avatar-wrap">
+          <div class="hex-avatar" style="background:${pColor};">${esc(initial)}</div>
+          <div class="vp-diamond-badge" title="胜利分"><span>${vpDisplay}</span></div>
         </div>
-        <div class="player-metrics">
-          <div class="metric-pill" title="手牌数">🃏<span>${p.hand_size}</span></div>
-          <div class="metric-pill" title="发展卡数">📜<span>${p.unplayed_dev_cards}</span></div>
-          <div class="metric-pill" title="已打骑士">⚔️<span>${p.knights_played}</span></div>
-          <div class="metric-pill" title="最长道路">🛣️<span>${p.longest_road_length}</span></div>
+        <div class="player-ribbon-col">
+          <div class="name-swallowtail" style="background:${pColor};">
+            ${esc(p.name)}${p.player_id === snap.viewer_id ? " (你)" : ""}${!seat.connected ? " [离线]" : ""}
+          </div>
+          <div class="pennant-row">
+            <div class="mini-pennant" title="资源手牌数">${HUD_SVG.bag}<b>${p.hand_size}</b></div>
+            <div class="mini-pennant" title="未打发展卡">${HUD_SVG.dev}<b>${p.unplayed_dev_cards}</b></div>
+            <div class="mini-pennant" title="已打骑士数">${HUD_SVG.knight}<b>${p.knights_played}</b></div>
+            <div class="mini-pennant" title="最长道路">${HUD_SVG.road}<b>${p.longest_road_length}</b></div>
+          </div>
+          ${isHost && !seat.connected ? `
+            <div class="autopilot-chip">
+              <span>极简托管</span>
+              <button class="btn btn-sm ${seat.autopilot ? "btn-gold" : "btn-ghost"}" data-auto-pid="${p.player_id}" data-auto-val="${!seat.autopilot}">
+                ${seat.autopilot ? "已开启" : "开启"}
+              </button>
+            </div>` : ""}
         </div>
         ${isDiscarding ? `<div class="acting-bubble">…</div>` : ""}
-        ${isHost && !seat.connected ? `
-          <div class="autopilot-chip">
-            <span>极简托管</span>
-            <button class="btn btn-sm ${seat.autopilot ? "btn-gold" : "btn-ghost"}" data-auto-pid="${p.player_id}" data-auto-val="${!seat.autopilot}">
-              ${seat.autopilot ? "已开启" : "开启"}
-            </button>
-          </div>` : ""}
       </div>
     `;
   }).join("");
@@ -280,21 +336,34 @@ function renderGame() {
       <div class="m-player-chip ${isAct ? "active-turn" : ""}">
         <div class="m-player-top">
           <span class="m-dot" style="background:${PLAYER_COLORS[p.color]};"></span>
-          <span class="m-name">${p.name}</span>
+          <span class="m-name">${esc(p.name)}</span>
           <span>${vpDisplay}分</span>
         </div>
-        <div class="m-sub"><span>🃏${p.hand_size}</span><span>⚔${p.knights_played}</span><span>🛣${p.longest_road_length}</span></div>
+        <div class="m-sub">
+          <span>${HUD_SVG.bag}${p.hand_size}</span>
+          <span>${HUD_SVG.knight}${p.knights_played}</span>
+          <span>${HUD_SVG.road}${p.longest_road_length}</span>
+        </div>
       </div>
     `;
   }).join("");
 
-  // Awards banners
+  // Awards banners (Fig 1 & 4 — tint claimed banner with holder's color)
   const armyHolder = g.players.find((p) => p.player_id === g.largest_army.holder);
   const roadHolder = g.players.find((p) => p.player_id === g.longest_road.holder);
-  $("award-army").querySelector(".award-holder").textContent = armyHolder ? `${armyHolder.name} (${g.largest_army.size})` : "无人 (≥3)";
-  $("award-road").querySelector(".award-holder").textContent = roadHolder ? `${roadHolder.name} (${g.longest_road.length})` : "无人 (≥5)";
+  const armyEl = $("award-army");
+  const roadEl = $("award-road");
+  armyEl.querySelector(".award-holder").textContent = armyHolder ? `${armyHolder.name} (${g.largest_army.size})` : "无人 (≥3)";
+  roadEl.querySelector(".award-holder").textContent = roadHolder ? `${roadHolder.name} (${g.longest_road.length})` : "无人 (≥5)";
+  armyEl.classList.toggle("claimed", Boolean(armyHolder));
+  roadEl.classList.toggle("claimed", Boolean(roadHolder));
+  armyEl.style.background = armyHolder ? PLAYER_COLORS[armyHolder.color] : "";
+  roadEl.style.background = roadHolder ? PLAYER_COLORS[roadHolder.color] : "";
 
-  // 3. Bottom personal resources bar with LIVE COST DELTA PREVIEW (Fig 5 style: 2→0, 3→0)
+  // Fig 2 Floating Robber Event Card
+  renderRobberFloatCard(g);
+
+  // 3. Bottom personal resources bar with custom mini-hex SVGs & LIVE COST DELTA PREVIEW
   const previewCost = appState.pendingConfirm?.cost || (appState.buildMode ? BUILD_COSTS[appState.buildMode] : null);
   if (me && me.resources) {
     $("my-resources-bar").innerHTML = RESOURCES.map((r) => {
@@ -306,7 +375,7 @@ function renderGame() {
       const rate = me.bank_rates ? `${me.bank_rates[r]}:1` : "";
       return `
         <div class="res-chip">
-          <span class="res-icon">${RESOURCE_META[r].icon}</span>
+          ${RESOURCE_META[r].svg}
           <span class="res-count">${countHtml}</span>
           <span class="res-rate">${rate}</span>
         </div>
@@ -334,7 +403,7 @@ function renderGame() {
   $("btn-roll-dice").classList.toggle("hidden", !la.can_roll);
   $("btn-end-turn").classList.toggle("hidden", !la.can_end_turn);
 
-  // 5. Action Confirm Bar
+  // 5. Action Confirm Bar (Fig 5)
   if (appState.pendingConfirm) {
     $("confirm-text").textContent = appState.pendingConfirm.label;
     $("confirm-bar").classList.remove("hidden");
@@ -342,10 +411,10 @@ function renderGame() {
     $("confirm-bar").classList.add("hidden");
   }
 
-  // 6. Incoming trade alert (for non-active players)
+  // 6. Incoming trade alert
   renderIncomingTradeAlert(snap);
 
-  // 7. Event log panel (if visible)
+  // 7. Event log panel
   if (!$("side-panel").classList.contains("hidden")) {
     renderEventLog(g);
   }
@@ -356,7 +425,7 @@ function renderGame() {
     pendingConfirm: appState.pendingConfirm,
   });
 
-  // 9. Auto-triggered modals (Discard / Robber Steal / Final Scores) & live refresh of open Trade/Dev modals
+  // 9. Auto-triggered modals & live refresh
   if (g.phase === "GAME_OVER" && !appState.finalShown) {
     appState.finalShown = true;
     modals.openFinalScores(snap);
@@ -389,8 +458,12 @@ function renderIncomingTradeAlert(snap) {
     const init = g.players.find((p) => p.player_id === o.initiator_id);
     return `
       <div class="trade-alert-card">
-        <div><strong>${init?.name}</strong> 发起交易 (${o.expires_in_sec}s)</div>
-        <div style="margin:4px 0;">给你：${formatBundle(o.give)} ｜ 索要：${formatBundle(o.want)}</div>
+        <div><strong>${esc(init?.name)}</strong> 发起交易 (${o.expires_in_sec}s)</div>
+        <div style="margin:6px 0;display:flex;flex-wrap:wrap;align-items:center;gap:4px;">
+          <span>给你：</span>${formatBundleHtml(o.give)}
+          <span style="margin:0 4px;">｜</span>
+          <span>索要：</span>${formatBundleHtml(o.want)}
+        </div>
         <div style="display:flex;gap:6px;">
           <button class="btn btn-teal btn-sm" data-quick-resp="${o.offer_id}" data-r="accept">接受</button>
           <button class="btn btn-crimson btn-sm" data-quick-resp="${o.offer_id}" data-r="reject">拒绝</button>
@@ -409,23 +482,23 @@ function renderIncomingTradeAlert(snap) {
 }
 
 function renderEventLog(g) {
-  const nameOf = (pid) => g.players.find((p) => p.player_id === pid)?.name || pid;
+  const nameOf = (pid) => esc(g.players.find((p) => p.player_id === pid)?.name || pid);
   const lines = [...(g.event_log || [])].reverse().map((ev) => {
     switch (ev.type) {
-      case "dice_rolled": return `🎲 ${nameOf(ev.player_id)} 掷出 ${ev.dice[0]}+${ev.dice[1]} = <strong>${ev.total}</strong>`;
-      case "built_road": return `🛣️ ${nameOf(ev.player_id)} 修建了 1 条道路`;
-      case "built_settlement": return `🏠 ${nameOf(ev.player_id)} 建造了 1 座村庄`;
-      case "upgraded_city": return `🏰 ${nameOf(ev.player_id)} 升级了 1 座城市`;
-      case "bought_dev_card": return `📜 ${nameOf(ev.player_id)} 购买了 1 张发展卡`;
-      case "played_dev_card": return `✨ ${nameOf(ev.player_id)} 打出了 ${ev.card}`;
-      case "bank_trade": return `⚓ ${nameOf(ev.player_id)} 港口/银行兑换 (${ev.rate}:1)`;
-      case "trade_completed": return `🤝 ${nameOf(ev.initiator_id)} 与 ${nameOf(ev.counterparty_id)} 达成交易`;
-      case "robber_moved": return `🥷 ${nameOf(ev.player_id)} 移动了强盗`;
-      case "robber_stole": return `🥷 ${nameOf(ev.thief_id)} 抢走了 ${nameOf(ev.victim_id)} 1 张资源`;
-      case "longest_road_changed": return `🛣️ 最长道路转移给 ${ev.new_holder ? nameOf(ev.new_holder) : "公共区"}`;
-      case "largest_army_changed": return `⚔️ 最大军队转移给 ${nameOf(ev.new_holder)}`;
-      case "game_over": return `🏆 ${nameOf(ev.winner_id)} 达到 ${ev.total_vp} 分获胜！`;
-      default: return `• ${ev.type}`;
+      case "dice_rolled": return `${nameOf(ev.player_id)} 掷出 ${ev.dice[0]}+${ev.dice[1]} = <strong>${ev.total}</strong>`;
+      case "built_road": return `${nameOf(ev.player_id)} 修建了 1 条道路`;
+      case "built_settlement": return `${nameOf(ev.player_id)} 建造了 1 座村庄`;
+      case "upgraded_city": return `${nameOf(ev.player_id)} 升级了 1 座城市`;
+      case "bought_dev_card": return `${nameOf(ev.player_id)} 购买了 1 张发展卡`;
+      case "played_dev_card": return `${nameOf(ev.player_id)} 打出了 ${esc(ev.card)}`;
+      case "bank_trade": return `${nameOf(ev.player_id)} 港口/银行兑换 (${ev.rate}:1)`;
+      case "trade_completed": return `${nameOf(ev.initiator_id)} 与 ${nameOf(ev.counterparty_id)} 达成交易`;
+      case "robber_moved": return `${nameOf(ev.player_id)} 移动了强盗`;
+      case "robber_stole": return `${nameOf(ev.thief_id)} 抢走了 ${nameOf(ev.victim_id)} 1 张资源`;
+      case "longest_road_changed": return `最长道路转移给 ${ev.new_holder ? nameOf(ev.new_holder) : "公共区"}`;
+      case "largest_army_changed": return `最大军队转移给 ${nameOf(ev.new_holder)}`;
+      case "game_over": return `${nameOf(ev.winner_id)} 达到 ${ev.total_vp} 分获胜！`;
+      default: return `• ${esc(ev.type)}`;
     }
   });
   $("side-panel-body").innerHTML = lines.map((l) => `<div class="log-entry">${l}</div>`).join("") || "<div class='muted-tip'>暂无记录</div>";
@@ -445,7 +518,6 @@ $("tab-join").onclick = () => {
   $("panel-create").classList.add("hidden");
 };
 
-// Auto-sync 1v1_fast defaults in lobby config form
 $("cfg-mode").onchange = () => {
   const is1v1 = $("cfg-mode").value === "1v1_fast";
   $("cfg-vp").value = is1v1 ? "15" : "10";
@@ -523,7 +595,6 @@ $("btn-leave-waiting").onclick = async () => {
   returnToLobby();
 };
 
-// Game controls
 ["road", "settlement", "city"].forEach((mode) => {
   $(`btn-mode-${mode}`).onclick = () => {
     appState.buildMode = appState.buildMode === mode ? null : mode;
@@ -551,8 +622,18 @@ $("btn-toggle-log").onclick = () => {
 };
 $("btn-close-side").onclick = () => $("side-panel").classList.add("hidden");
 
-// ==================== STARTUP: URL ?room=XXXX & SESSION RECONNECT ====================
+// ==================== STARTUP: STATIC SVG INIT + URL ?room=XXXX + RECONNECT ====================
 (function init() {
+  // Populate static custom SVG icons (zero OS emoji fallback)
+  $("award-army-icon").innerHTML = HUD_SVG.knight;
+  $("award-road-icon").innerHTML = HUD_SVG.road;
+  $("cost-road").innerHTML = renderCostIcons(BUILD_COSTS.road);
+  $("cost-settlement").innerHTML = renderCostIcons(BUILD_COSTS.settlement);
+  $("cost-city").innerHTML = renderCostIcons(BUILD_COSTS.city);
+  $("cost-dev").innerHTML = renderCostIcons(BUILD_COSTS.dev_card);
+  $("die-1").innerHTML = renderDieSvg("?", "red");
+  $("die-2").innerHTML = renderDieSvg("?", "yellow");
+
   const params = new URLSearchParams(window.location.search);
   const urlRoom = params.get("room");
   if (urlRoom) {

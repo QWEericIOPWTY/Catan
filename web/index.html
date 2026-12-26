@@ -117,19 +117,19 @@
     <!-- Mobile Top Compact Players Bar -->
     <header id="mobile-players-bar" class="mobile-players-bar"></header>
 
-    <!-- Desktop Left HUD Column -->
+    <!-- Desktop Left HUD Column (Fig 1 & 2 Heraldic Stack + Fig 1 & 4 Swallowtail Award Banners) -->
     <aside class="desktop-left-hud">
       <div id="desktop-players-list" class="players-stack"></div>
       <div class="awards-rack">
         <div id="award-army" class="award-banner">
-          <div class="award-icon">⚔️</div>
-          <div class="award-vp">+2</div>
+          <div id="award-army-icon" class="award-icon"></div>
+          <div class="award-vp"><span>+2</span></div>
           <div class="award-label">最大军队</div>
           <div class="award-holder">无人</div>
         </div>
         <div id="award-road" class="award-banner">
-          <div class="award-icon">🛣️</div>
-          <div class="award-vp">+2</div>
+          <div id="award-road-icon" class="award-icon"></div>
+          <div class="award-vp"><span>+2</span></div>
           <div class="award-label">最长道路</div>
           <div class="award-holder">无人</div>
         </div>
@@ -138,29 +138,32 @@
 
     <!-- Center Board Stage -->
     <main class="board-stage">
-      <!-- Top-right floating status + dice -->
+      <!-- Top-right floating parchment status + tactile SVG dice -->
       <div class="top-right-hud">
         <div id="status-banner" class="status-banner parchment-card">准备中…</div>
         <div class="dice-and-tools">
           <div id="dice-box" class="dice-box">
-            <div id="die-1" class="die die-red">?</div>
-            <div id="die-2" class="die die-yellow">?</div>
+            <div id="die-1" class="die"></div>
+            <div id="die-2" class="die"></div>
           </div>
           <div class="mini-tools">
             <button id="btn-zoom-in" class="icon-btn" title="放大">＋</button>
             <button id="btn-zoom-out" class="icon-btn" title="缩小">－</button>
             <button id="btn-zoom-reset" class="icon-btn" title="重置视角">⌖</button>
-            <button id="btn-toggle-log" class="icon-btn" title="事件日志">📜</button>
+            <button id="btn-toggle-log" class="icon-btn" title="事件日志">≡</button>
           </div>
         </div>
       </div>
+
+      <!-- Fig 2 Floating Robber Event Card -->
+      <div id="robber-float-card" class="robber-float-card parchment-card hidden"></div>
 
       <!-- Interactive SVG Board Container -->
       <div id="board-viewport" class="board-viewport">
         <svg id="catan-svg" viewBox="-460 -420 920 840" preserveAspectRatio="xMidYMid meet"></svg>
       </div>
 
-      <!-- Right Floating Context Card (Incoming Trade / Event Log) -->
+      <!-- Right Floating Context Card (Event Log) -->
       <div id="side-panel" class="side-panel parchment-card hidden">
         <div class="side-panel-header">
           <span id="side-panel-title">事件日志</span>
@@ -172,10 +175,10 @@
       <!-- Incoming Trade Floating Alert -->
       <div id="incoming-trade-box" class="incoming-trade-box hidden"></div>
 
-      <!-- Board Peek Floating Return Button (when modal hidden to inspect board) -->
+      <!-- Board Peek Floating Return Button -->
       <button id="btn-resume-modal" class="btn btn-gold resume-modal-btn hidden">返回操作弹窗</button>
 
-      <!-- Action Confirm Bar (Fig 5 style: "Upgrade to a City? [X] [✓]") -->
+      <!-- Fig 5 Action Confirm Bar ("Upgrade to a City? [✕] [✓]") -->
       <div id="confirm-bar" class="confirm-bar parchment-card hidden">
         <div id="confirm-text" class="confirm-text">确认操作？</div>
         <div class="confirm-btns">
@@ -185,9 +188,9 @@
       </div>
     </main>
 
-    <!-- Bottom Personal Dock (Desktop & Mobile unified, responsive) -->
+    <!-- Bottom Personal Dock (Fig 3 & Fig 5 Hybrid) -->
     <footer class="bottom-dock">
-      <!-- Personal 5 Resources with Live Delta Preview (e.g. 2→0, 1→2) -->
+      <!-- Personal 5 Resources with Custom Mini-Hex SVGs & Live Delta Preview -->
       <div id="my-resources-bar" class="resources-bar"></div>
 
       <!-- Primary Action Buttons + Build Cost Slots -->
@@ -196,29 +199,29 @@
           <button id="btn-mode-road" class="build-slot" data-mode="road">
             <span class="slot-title">道路</span>
             <span id="left-roads" class="slot-badge">15</span>
-            <span class="slot-cost">🧱🪵</span>
+            <span class="slot-cost" id="cost-road"></span>
           </button>
           <button id="btn-mode-settlement" class="build-slot" data-mode="settlement">
             <span class="slot-title">村庄</span>
             <span id="left-settlements" class="slot-badge">5</span>
-            <span class="slot-cost">🧱🪵🐑🌾</span>
+            <span class="slot-cost" id="cost-settlement"></span>
           </button>
           <button id="btn-mode-city" class="build-slot" data-mode="city">
             <span class="slot-title">城市</span>
             <span id="left-cities" class="slot-badge">4</span>
-            <span class="slot-cost">🌾2⛰️3</span>
+            <span class="slot-cost" id="cost-city"></span>
           </button>
           <button id="btn-buy-dev" class="build-slot">
             <span class="slot-title">买卡</span>
             <span id="left-devdeck" class="slot-badge">25</span>
-            <span class="slot-cost">🐑🌾⛰️</span>
+            <span class="slot-cost" id="cost-dev"></span>
           </button>
         </div>
 
         <div class="turn-controls">
           <button id="btn-open-trade" class="btn btn-gold">交易</button>
           <button id="btn-open-dev" class="btn btn-parchment">发展卡 <span id="my-dev-count">0</span></button>
-          <button id="btn-roll-dice" class="btn btn-teal hidden">🎲 掷骰子</button>
+          <button id="btn-roll-dice" class="btn btn-teal hidden">掷骰子</button>
           <button id="btn-end-turn" class="btn btn-crimson hidden">结束回合</button>
         </div>
       </div>

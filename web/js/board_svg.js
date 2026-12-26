@@ -24,6 +24,15 @@ const TERRAIN_GRAD = {
   desert: ["#efe0b0", "#d8c081"],
 };
 
+const PORT_STYLE = {
+  brick: { bg: "#c94c28", border: "#f59d7d", label: "砖 2:1" },
+  wood:  { bg: "#2e7d3a", border: "#7fd68b", label: "木 2:1" },
+  sheep: { bg: "#79a628", border: "#c8eb78", label: "羊 2:1" },
+  wheat: { bg: "#d49616", border: "#ffe07d", label: "麦 2:1" },
+  ore:   { bg: "#5d6776", border: "#c6cedb", label: "矿 2:1" },
+  "3:1": { bg: "#1b6f8a", border: "#90d8ee", label: "任意 3:1" },
+};
+
 // Visual bottom ratio inside each white-model WebP so piece bases sit cleanly on vertices
 const BASE_FRAC = {
   settlement: 0.85,
@@ -471,35 +480,53 @@ export class BoardView {
       }
     }
 
-    // 4. Rope-medallion WebP ports + outer-side rate pills
+    // 4. Tactile wooden dock piers + terrain-colored harbor medallions & labeled rate pills
     for (const port of boardData.ports) {
       const [v1, v2] = port.vertex_ids.map((vid) => boardData.vertices[vid]);
+      const pStyle = PORT_STYLE[port.port_type] || PORT_STYLE["3:1"];
       const hg = el("g", { class: "harbor-group" }, this.layers.harbors);
-      el("path", { d: `M ${v1.x} ${v1.y} L ${port.x} ${port.y} L ${v2.x} ${v2.y}`, class: "harbor-line" }, hg);
-      el("circle", { cx: port.x + 0.02, cy: port.y + 0.035, r: 0.33, fill: "rgba(70,45,10,.22)" }, hg);
-      el("circle", { cx: port.x, cy: port.y, r: 0.3, fill: "#f6e3b3" }, hg);
+
+      // Wooden pier beams connecting port medallion to its two coastal build vertices
+      for (const v of [v1, v2]) {
+        el("line", { x1: port.x, y1: port.y, x2: v.x, y2: v.y, class: "harbor-pier-edge" }, hg);
+        el("line", { x1: port.x, y1: port.y, x2: v.x, y2: v.y, class: "harbor-pier-fill" }, hg);
+        // Coastal mooring pin marking the exact vertex that grants this port
+        el("circle", { cx: v.x, cy: v.y, r: 0.085, fill: pStyle.bg, stroke: "#fff9e6", "stroke-width": 0.028 }, hg);
+      }
+
+      // Drop shadow + terrain-colored outer ring + warm backing + WebP emblem
+      el("circle", { cx: port.x + 0.025, cy: port.y + 0.04, r: 0.37, fill: "rgba(35, 22, 8, 0.34)" }, hg);
+      el("circle", { cx: port.x, cy: port.y, r: 0.36, fill: pStyle.bg, stroke: pStyle.border, "stroke-width": 0.04 }, hg);
+      el("circle", { cx: port.x, cy: port.y, r: 0.28, fill: "#fbf1d6" }, hg);
+
       const imgType = port.port_type === "3:1" ? "any" : port.port_type;
       el(
         "image",
         {
           href: `/assets/opt/harbor-${imgType}.webp`,
-          x: (port.x - 0.36).toFixed(4),
-          y: (port.y - 0.36).toFixed(4),
-          width: "0.72",
-          height: "0.72",
+          x: (port.x - 0.31).toFixed(4),
+          y: (port.y - 0.31).toFixed(4),
+          width: "0.62",
+          height: "0.62",
           class: "hex-img",
         },
         hg
       );
-      const rateY = port.y + (port.y < cy ? -0.32 : 0.32);
+
+      // High-contrast terrain-colored label pill (e.g. "砖 2:1" / "任意 3:1")
+      const rateY = port.y + (port.y < cy ? -0.42 : 0.42);
+      const pillW = port.port_type === "3:1" ? 0.72 : 0.62;
       el(
         "rect",
         {
-          x: (port.x - 0.21).toFixed(4),
-          y: (rateY - 0.105).toFixed(4),
-          width: "0.42",
-          height: "0.21",
-          rx: "0.075",
+          x: (port.x - pillW / 2).toFixed(4),
+          y: (rateY - 0.125).toFixed(4),
+          width: pillW.toFixed(4),
+          height: "0.25",
+          rx: "0.095",
+          fill: pStyle.bg,
+          stroke: pStyle.border,
+          "stroke-width": "0.026",
           class: "rate-pill",
         },
         hg
@@ -508,11 +535,11 @@ export class BoardView {
         "text",
         {
           x: port.x.toFixed(4),
-          y: (rateY + 0.066).toFixed(4),
+          y: (rateY + 0.068).toFixed(4),
           class: "harbor-rate",
         },
         hg,
-        port.port_type === "3:1" ? "3:1" : "2:1"
+        pStyle.label
       );
     }
 

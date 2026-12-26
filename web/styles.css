@@ -1579,3 +1579,120 @@ html, body {
   .res-tag { font-size: 9.5px; padding: 1px 2px; margin-bottom: 3px; }
   .res-meta-row { gap: 3px; margin-top: 2px; }
 }
+
+
+/* ==================== TOOLBAR UNIFORM SVGS, WOODEN PORT PIERS, WIDER RESOURCES & SPECTATOR BAR FIX ==================== */
+.mini-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  line-height: 1;
+  transition: transform 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+}
+.icon-btn:hover {
+  background: #fffdf5;
+  border-color: var(--gold);
+  transform: translateY(-1px);
+}
+.tool-svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  display: block;
+}
+
+/* Tactile wooden dock piers + high-contrast colored harbor rate pills */
+.harbor-pier-edge {
+  stroke: #4a2a10;
+  stroke-width: 0.115;
+  stroke-linecap: round;
+}
+.harbor-pier-fill {
+  stroke: #b5763f;
+  stroke-width: 0.062;
+  stroke-linecap: round;
+}
+.harbor-rate {
+  font-size: 0.165px;
+  font-weight: 900;
+  text-anchor: middle;
+  fill: #ffffff;
+  pointer-events: none;
+}
+
+/* Anchor spectator bar cleanly at the bottom (bottom-dock is hidden for spectators) so it NEVER blocks top HUD */
+.spectator-bar {
+  top: auto;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 104px);
+  white-space: nowrap;
+}
+
+@media (min-width: 1024px) {
+  .mini-tools { gap: 7px; }
+  .icon-btn { width: 44px; height: 44px; border-radius: 11px; }
+  .tool-svg { width: 21px; height: 21px; }
+
+  /* Wider, more readable bottom-left resource cards */
+  .resources-bar { gap: 10px; }
+  .res-chip { min-width: 102px; padding: 0 8px 7px; border-width: 2px; border-radius: 12px; }
+  .res-tag { width: calc(100% + 16px); margin: 0 -8px 6px; font-size: 13px; padding: 3px 6px; }
+  .res-card-art { width: 72px; height: 74px; border-radius: 8px; }
+  .res-count { font-size: 20px; }
+  .res-rate { font-size: 12.5px; padding: 1px 6px; }
+}
+
+@media (max-width: 820px) {
+  .board-viewport {
+    padding: 86px 2px 38px;
+  }
+  .top-right-hud {
+    top: 4px;
+    left: 6px;
+    right: 6px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+  }
+  .status-banner {
+    width: 100%;
+    max-width: none;
+    text-align: center;
+    font-size: 11.5px;
+    padding: 4px 10px;
+  }
+  .dice-and-tools {
+    width: 100%;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .die { width: 32px; height: 32px; }
+  .mini-tools { gap: 5px; }
+  .icon-btn { width: 32px; height: 32px; border-radius: 8px; }
+  .tool-svg { width: 16px; height: 16px; }
+
+  .spectator-bar {
+    bottom: 8px;
+    left: 48px;
+    right: 8px;
+    transform: none;
+    max-width: none;
+    justify-content: space-between;
+    font-size: 11px;
+    padding: 5px 10px;
+    white-space: normal;
+  }
+  .spotlight-banner { top: 82px; }
+}

@@ -181,12 +181,21 @@
             <div id="die-2" class="die"></div>
           </div>
           <div class="mini-tools">
-            <button id="btn-zoom-in" class="icon-btn" title="放大">＋</button>
-            <button id="btn-zoom-out" class="icon-btn" title="缩小">－</button>
-            <button id="btn-zoom-reset" class="icon-btn" title="重置视角">⌖</button>
-            <button id="btn-toggle-log" class="icon-btn" title="战报">≡</button>
-            <button id="btn-toggle-chat" class="icon-btn icon-btn-chat" title="聊天">
-              💬<span id="chat-badge-btn" class="chat-badge hidden">0</span>
+            <button id="btn-zoom-in" class="icon-btn" title="放大" aria-label="放大">
+              <svg viewBox="0 0 24 24" class="tool-svg"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+            <button id="btn-zoom-out" class="icon-btn" title="缩小" aria-label="缩小">
+              <svg viewBox="0 0 24 24" class="tool-svg"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+            <button id="btn-zoom-reset" class="icon-btn" title="重置视角" aria-label="重置视角">
+              <svg viewBox="0 0 24 24" class="tool-svg"><circle cx="12" cy="12" r="5"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
+            </button>
+            <button id="btn-toggle-log" class="icon-btn" title="战报" aria-label="战报">
+              <svg viewBox="0 0 24 24" class="tool-svg"><line x1="5" y1="7" x2="19" y2="7"/><line x1="5" y1="12" x2="19" y2="12"/><line x1="5" y1="17" x2="15" y2="17"/></svg>
+            </button>
+            <button id="btn-toggle-chat" class="icon-btn icon-btn-chat" title="聊天" aria-label="聊天">
+              <svg viewBox="0 0 24 24" class="tool-svg"><path d="M21 12a8 8 0 0 1-8 8H6l-3 2 1-4.5A8 8 0 1 1 21 12z"/></svg>
+              <span id="chat-badge-btn" class="chat-badge hidden">0</span>
             </button>
           </div>
         </div>

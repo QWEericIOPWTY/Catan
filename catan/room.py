@@ -10,6 +10,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from .ai import run_ai_step
 from .projection import project_game_state
 from .rules import CatanGame, DEFAULT_PLAYER_COLORS, GameConfig, GameError, Phase
 
@@ -17,6 +18,8 @@ ALLOWED_EMOTES: Tuple[str, ...] = (
     "👍", "😂", "😱", "😡", "🔥", "🎉", "😭", "🤝", "🎲", "👑", "💀", "🤔",
 )
 ROLL_REMINDER_SEC: float = 30.0
+AI_STEP_INTERVAL_SEC: float = 0.75
+AI_NAMES: Tuple[str, ...] = ("电脑小红", "电脑小蓝", "电脑小绿", "电脑小紫")
 
 
 class RoomError(ValueError):
@@ -29,6 +32,7 @@ class RoomSeat:
     name: str
     token: str
     color: str = "red"
+    is_ai: bool = False
     connected: bool = True
     autopilot: bool = False
     last_seen: float = field(default_factory=time.time)
@@ -38,6 +42,7 @@ class RoomSeat:
             "player_id": self.player_id,
             "name": self.name,
             "color": self.color,
+            "is_ai": self.is_ai,
             "connected": self.connected,
             "autopilot": self.autopilot,
         }
@@ -135,6 +140,7 @@ class Room:
         self._roll_reminder_sent: bool = False
         self._roll_reminder_seq: int = 0
         self.roll_reminder: Optional[Dict[str, Any]] = None
+        self._last_ai_step_at: float = 0.0
 
         self.opening_rolls: List[Dict[str, Any]] = []
         self.game: Optional[CatanGame] = None
@@ -408,6 +414,47 @@ class Room:
             seat.autopilot = bool(enabled)
             self._bump()
 
+    def add_ai(self, host_id: str, name: Optional[str] = None) -> RoomSeat:
+        """Add a heuristic AI opponent seat in the lobby (host only)."""
+        with self._lock:
+            if host_id != self.host_player_id:
+                raise RoomError("Only the host can add AI players")
+            if self.status != "lobby":
+                raise RoomError("Cannot add AI after the game has started")
+            if len(self.seats) >= self.max_players:
+                raise RoomError(f"Room is full (max {self.max_players} players)")
+            self._seat_seq += 1
+            pid = f"p{self._seat_seq}"
+            color = self._next_available_color()
+            color_idx = DEFAULT_PLAYER_COLORS.index(color) if color in DEFAULT_PLAYER_COLORS else 0
+            clean_name = (name or "").strip()[:16] or AI_NAMES[color_idx % len(AI_NAMES)]
+            seat = RoomSeat(
+                player_id=pid,
+                name=clean_name,
+                token=secrets.token_hex(16),
+                color=color,
+                is_ai=True,
+                connected=True,
+            )
+            self.seats.append(seat)
+            self._bump()
+            return seat
+
+    def remove_ai(self, host_id: str, target_player_id: str) -> None:
+        """Remove an AI seat in the lobby (host only)."""
+        with self._lock:
+            if host_id != self.host_player_id:
+                raise RoomError("Only the host can remove AI players")
+            if self.status != "lobby":
+                raise RoomError("Cannot remove AI after the game has started")
+            seat = self._find_seat_by_id(target_player_id)
+            if seat is None or not seat.is_ai:
+                raise RoomError("Target is not an AI seat")
+            self.seats = [s for s in self.seats if s.player_id != target_player_id]
+            if self.first_player_id == target_player_id:
+                self.first_player_id = None
+            self._bump()
+
     def start_game(self, host_id: str, seed: Optional[int] = None) -> None:
         with self._lock:
             if host_id != self.host_player_id:
@@ -660,6 +707,18 @@ class Room:
             if self._sync_roll_reminder(now_ts):
                 changed = True
 
+            # Heuristic AI seats (paced naturally so humans can watch each move)
+            ai_ids = {s.player_id for s in self.seats if s.is_ai}
+            if ai_ids and (now_ts - self._last_ai_step_at) >= AI_STEP_INTERVAL_SEC:
+                prev_turn = self.game.turn_number
+                if run_ai_step(self.game, ai_ids, now_ts):
+                    self._last_ai_step_at = now_ts
+                    if self.game.turn_number != prev_turn:
+                        self.turn_started_at = now_ts
+                    if self.game.phase == Phase.GAME_OVER:
+                        self.status = "finished"
+                    changed = True
+
             if self._run_minimal_autopilot_step(now_ts):
                 changed = True
 
@@ -784,6 +843,11 @@ class RoomManager:
     ) -> Tuple[Room, RoomSeat]:
         cfg_dict = dict(config_dict or {})
         mode = cfg_dict.pop("mode", "standard")
+        ai_count_raw = cfg_dict.pop("ai_count", 0)
+        try:
+            ai_count = max(0, int(ai_count_raw or 0))
+        except (TypeError, ValueError):
+            ai_count = 0
         turn_timeout = cfg_dict.pop("turn_timeout_sec", None)
         if turn_timeout in (0, ""):
             turn_timeout = None
@@ -806,6 +870,9 @@ class RoomManager:
         with self._lock:
             code = self._generate_code()
             room = Room(code, host_name=host_name, config=config, turn_timeout_sec=turn_timeout)
+            max_ai = room.max_players - 1
+            for _ in range(min(ai_count, max_ai)):
+                room.add_ai(room.host_player_id)
             self._rooms[code] = room
             return room, room.seats[0]
 

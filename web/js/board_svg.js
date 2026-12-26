@@ -334,11 +334,12 @@ export class BoardView {
 
     const xs = boardData.vertices.map((v) => v.x);
     const ys = boardData.vertices.map((v) => v.y);
-    const pad = 1.4;
-    const minX = Math.min(...xs) - pad;
-    const minY = Math.min(...ys) - pad;
-    const w = Math.max(...xs) - minX + pad;
-    const h = Math.max(...ys) - minY + pad;
+    const padX = 1.5;
+    const padY = 1.75;
+    const minX = Math.min(...xs) - padX;
+    const minY = Math.min(...ys) - padY;
+    const w = Math.max(...xs) - minX + padX;
+    const h = Math.max(...ys) - minY + padY;
 
     this.baseVB = { x: minX, y: minY, w, h };
     this.vb = { ...this.baseVB };

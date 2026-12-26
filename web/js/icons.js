@@ -3,8 +3,10 @@
  * Lightweight (< 1.3 MB total with board art) and served with immutable cache headers.
  */
 
+const RETRY_ATTR = `onerror="if(!this.dataset.r){this.dataset.r='1';this.src=this.src.split('?')[0]+'?r=1';}"`;
+
 const icoImg = (src, cls, alt) =>
-  `<img src="${src}" class="${cls}" alt="${alt}" decoding="async" draggable="false" />`;
+  `<img src="${src}" class="${cls}" alt="${alt}" decoding="async" draggable="false" ${RETRY_ATTR} />`;
 
 export const RESOURCE_SVG = {
   brick: icoImg("/assets/opt/icon-brick.webp", "ico-svg", "砖块"),

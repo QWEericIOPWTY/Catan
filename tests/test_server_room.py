@@ -290,6 +290,51 @@ class TestLiveHTTPAndSSE(unittest.TestCase):
         # Should not fire a second time in same turn
         self.assertFalse(room.tick(now=1065.0))
 
+    def test_ai_room_creation_and_heuristic_gameplay(self):
+        # 1. Create room with 1 AI pre-added, then add & remove another AI in lobby
+        status, r1 = _http_json(
+            self.port, "POST", "/api/rooms", {"name": "Human", "config": {"ai_count": 1}}
+        )
+        self.assertEqual(status, 201)
+        code, t1 = r1["room_code"], r1["token"]
+        self.assertEqual(len(r1["state"]["seats"]), 2)
+        self.assertTrue(r1["state"]["seats"][1]["is_ai"])
+
+        status, added = _http_json(self.port, "POST", f"/api/rooms/{code}/add_ai", {}, token=t1)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(added["state"]["seats"]), 3)
+        ai2_id = added["state"]["seats"][2]["player_id"]
+
+        status, removed = _http_json(
+            self.port, "POST", f"/api/rooms/{code}/remove_ai", {"target_player_id": ai2_id}, token=t1
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(removed["state"]["seats"]), 2)
+
+        # 2. Start game and verify heuristic AI advances its setup & turns via tick()
+        room = self.server.room_manager.get_room(code)
+        room.start_game(r1["player_id"], seed=7)
+        now = 2000.0
+        # Complete human + AI setup
+        for _ in range(12):
+            g = room.game
+            if g.phase.value == "PRE_ROLL":
+                break
+            cur = g.current_player_id
+            seat = room._find_seat_by_id(cur)
+            if seat.is_ai:
+                now += 1.0
+                self.assertTrue(room.tick(now=now))
+            else:
+                if "SETTLEMENT" in g.phase.value:
+                    v = g.legal_settlement_vertices(cur, setup=True)[0]
+                    room.handle_action(cur, "place_setup_settlement", {"vertex_id": v}, now=now)
+                else:
+                    e = g.legal_road_edges(cur, must_connect_vertex=g.setup_last_settlement_vertex)[0]
+                    room.handle_action(cur, "place_setup_road", {"edge_id": e}, now=now)
+        self.assertEqual(room.game.phase.value, "PRE_ROLL")
+        self.assertEqual(room.game.turn_number, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

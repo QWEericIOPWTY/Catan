@@ -5,9 +5,9 @@
 
 import { DEV_MODE, api, clearSession, loadSession, RealtimeClient, saveSession } from "./api.js";
 import { BoardView } from "./board_svg.js";
-import { HUD_SVG, RESOURCE_CARD_IMG, renderDieSvg } from "./icons.js";
+import { DEV_CARD_IMG, HUD_SVG, RESOURCE_CARD_IMG, renderDieSvg } from "./icons.js";
 import { ModalManager } from "./modals.js";
-import { BUILD_COSTS, PLAYER_COLORS, RESOURCE_META, RESOURCES, formatBundleHtml } from "./theme.js";
+import { BUILD_COSTS, DEV_CARD_META, PLAYER_COLORS, RESOURCE_META, RESOURCES, formatBundleHtml } from "./theme.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -278,6 +278,63 @@ function spawnFloatingEmote(item) {
   setTimeout(() => bubble.remove(), 2500);
 }
 
+// ==================== SPOTLIGHT BANNER (DEV CARDS & ACHIEVEMENTS) ====================
+const spotlightQueue = [];
+let spotlightActive = false;
+let spotlightTimer = null;
+
+function dismissSpotlight() {
+  clearTimeout(spotlightTimer);
+  const el = $("spotlight-banner");
+  if (el) el.classList.add("hidden");
+  spotlightActive = false;
+  if (spotlightQueue.length) {
+    setTimeout(showNextSpotlight, 180);
+  }
+}
+
+function showNextSpotlight() {
+  if (spotlightActive || !spotlightQueue.length) return;
+  const item = spotlightQueue.shift();
+  const el = $("spotlight-banner");
+  if (!el) return;
+  spotlightActive = true;
+  const accent = item.color || "#c89d42";
+  el.style.borderColor = accent;
+  el.innerHTML = `
+    <div class="spotlight-accent" style="background:${accent};"></div>
+    ${item.img ? `<img src="${item.img}" class="spotlight-img ${item.cardArt ? "is-card" : ""}" alt="" decoding="async" />` : ""}
+    <div class="spotlight-body">
+      <div class="spotlight-title">${esc(item.title)}</div>
+      <div class="spotlight-sub">${esc(item.sub)}</div>
+    </div>
+  `;
+  el.classList.remove("hidden");
+  el.classList.remove("spotlight-pop");
+  void el.offsetWidth;
+  el.classList.add("spotlight-pop");
+  clearTimeout(spotlightTimer);
+  spotlightTimer = setTimeout(dismissSpotlight, item.duration || 3200);
+}
+
+function enqueueSpotlight(item) {
+  if (spotlightQueue.length >= 4) spotlightQueue.shift();
+  spotlightQueue.push(item);
+  showNextSpotlight();
+}
+
+let staticGameIconsPopulated = false;
+function ensureGameStaticIcons() {
+  if (staticGameIconsPopulated) return;
+  staticGameIconsPopulated = true;
+  $("award-army-icon").innerHTML = HUD_SVG.knight;
+  $("award-road-icon").innerHTML = HUD_SVG.road;
+  $("cost-road").innerHTML = renderCostIcons(BUILD_COSTS.road);
+  $("cost-settlement").innerHTML = renderCostIcons(BUILD_COSTS.settlement);
+  $("cost-city").innerHTML = renderCostIcons(BUILD_COSTS.city);
+  $("cost-dev").innerHTML = renderCostIcons(BUILD_COSTS.dev_card);
+}
+
 function consumeNewEvents(snap) {
   const g = snap.game;
   if (!g) return;
@@ -286,15 +343,67 @@ function consumeNewEvents(snap) {
     appState.lastSeenEventSeq = g.event_seq || 0;
     return;
   }
-  const nameOf = (pid) => g.players.find((p) => p.player_id === pid)?.name || pid;
+  const playerOf = (pid) => g.players.find((p) => p.player_id === pid);
+  const nameOf = (pid) => playerOf(pid)?.name || pid;
+  const colorOf = (pid) => PLAYER_COLORS[playerOf(pid)?.color] || "#c89d42";
+
   for (const e of log) {
     if (!e.seq || e.seq <= appState.lastSeenEventSeq) continue;
-    if (e.type === "longest_road_changed") {
-      showToast(e.new_holder ? `🛤 ${nameOf(e.new_holder)} 获得「最长道路」（${e.length}）！` : "🛤 「最长道路」奖励暂时空置");
-    } else if (e.type === "largest_army_changed") {
-      showToast(`⚔ ${nameOf(e.new_holder)} 获得「最大军队」（${e.knights} 骑士）！`);
+    if (e.type === "played_dev_card") {
+      const meta = DEV_CARD_META[e.card] || { label: e.card, desc: "" };
+      let detail = `${nameOf(e.player_id)} 打出了「${meta.label}」`;
+      if (e.card === "monopoly" && e.resource) {
+        const rLabel = RESOURCE_META[e.resource]?.label || e.resource;
+        detail += ` · 收缴全场 ${rLabel} ×${e.total_taken || 0}`;
+      } else if (e.card === "year_of_plenty" && Array.isArray(e.resources)) {
+        detail += ` · 领取 ${e.resources.map((r) => RESOURCE_META[r]?.label || r).join(" + ")}`;
+      }
+      enqueueSpotlight({
+        img: DEV_CARD_IMG[e.card] || "/assets/opt/dev-card.webp",
+        cardArt: true,
+        title: `✨ 发动发展卡 · ${meta.label}`,
+        sub: detail,
+        color: colorOf(e.player_id),
+        duration: 3600,
+      });
+    } else if (e.type === "longest_road_changed") {
+      if (e.new_holder) {
+        enqueueSpotlight({
+          img: "/assets/icons/road.webp",
+          title: "🛤 最长道路易主（+2 胜利分）",
+          sub: `${nameOf(e.new_holder)} 连续道路达到 ${e.length} 段！`,
+          color: colorOf(e.new_holder),
+          duration: 3600,
+        });
+      } else {
+        showToast("🛤 「最长道路」奖励暂时空置");
+      }
+    } else if (e.type === "largest_army_changed" && e.new_holder) {
+      enqueueSpotlight({
+        img: "/assets/icons/knight.webp",
+        title: "⚔ 最大军队易主（+2 胜利分）",
+        sub: `${nameOf(e.new_holder)} 已出动 ${e.knights} 名骑士！`,
+        color: colorOf(e.new_holder),
+        duration: 3600,
+      });
+    } else if (e.type === "upgraded_city") {
+      enqueueSpotlight({
+        img: "/assets/icons/city.webp",
+        title: "🏰 城市落成（+2 胜利分）",
+        sub: `${nameOf(e.player_id)} 将村庄升级为繁华城市`,
+        color: colorOf(e.player_id),
+        duration: 2400,
+      });
     } else if (e.type === "trade_completed") {
       showToast(`🤝 ${nameOf(e.initiator_id)} 与 ${nameOf(e.counterparty_id)} 完成了交易`);
+    } else if (e.type === "game_over" && e.winner_id) {
+      enqueueSpotlight({
+        img: "/assets/icons/trophy.webp",
+        title: `👑 ${nameOf(e.winner_id)} 赢得卡坦岛胜利！`,
+        sub: `最终总分达到 ${e.total_vp} 分`,
+        color: colorOf(e.winner_id),
+        duration: 4500,
+      });
     }
   }
   if ((g.event_seq || 0) > appState.lastSeenEventSeq) {
@@ -371,6 +480,7 @@ function onRoomState(snap) {
     renderWaitingRoom(snap);
   } else {
     showScreen("game");
+    ensureGameStaticIcons();
     consumeNewEvents(snap);
     renderGame();
   }
@@ -389,16 +499,31 @@ function renderWaitingRoom(snap) {
 
   $("wait-seat-count").textContent = snap.seats.length;
   $("wait-max-players").textContent = snap.max_players;
+  const isHost = !snap.is_spectator && snap.viewer_id === snap.host_player_id;
   $("wait-seats-list").innerHTML = snap.seats.map((s) => `
     <div class="seat-row">
       <div style="display:flex;align-items:center;gap:6px;">
         <span class="seat-dot ${s.connected ? "on" : "off"}"></span>
         <span class="seat-color-pill" style="background:${PLAYER_COLORS[s.color] || "#888"};"></span>
-        <span>${esc(s.name)}${s.player_id === snap.host_player_id ? " [房主]" : ""}</span>
+        <span>${esc(s.name)}${s.player_id === snap.host_player_id ? " [房主]" : ""}${s.is_ai ? " [电脑]" : ""}</span>
       </div>
-      <span style="font-size:12px;color:#6c5b43;">${s.player_id === snap.viewer_id ? "（你）" : ""}</span>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span style="font-size:12px;color:#6c5b43;">${s.player_id === snap.viewer_id ? "（你）" : ""}</span>
+        ${isHost && s.is_ai ? `<button type="button" class="btn btn-ghost btn-sm" data-remove-ai="${s.player_id}">移除</button>` : ""}
+      </div>
     </div>
   `).join("");
+
+  $("wait-seats-list").querySelectorAll("[data-remove-ai]").forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        const res = await api.removeAi(appState.session.room_code, appState.session.token, btn.dataset.removeAi);
+        if (res.state) onRoomState(res.state);
+      } catch (err) {
+        showLobbyError("waiting-error", err.message);
+      }
+    };
+  });
 
   // Color picker (seated players only)
   const mySeat = snap.seats.find((s) => s.player_id === snap.viewer_id);
@@ -426,7 +551,6 @@ function renderWaitingRoom(snap) {
   }
 
   // Host first-player selector
-  const isHost = !snap.is_spectator && snap.viewer_id === snap.host_player_id;
   const fpWrap = $("wait-first-player-wrap");
   if (isHost) {
     fpWrap.classList.remove("hidden");
@@ -457,6 +581,9 @@ function renderWaitingRoom(snap) {
   }
 
   const canStart = isHost && snap.seats.length >= 2;
+  const canAddAi = isHost && snap.seats.length < snap.max_players;
+  $("btn-add-ai").classList.toggle("hidden", !isHost);
+  $("btn-add-ai").disabled = !canAddAi;
   $("btn-start-game").classList.toggle("hidden", !isHost);
   $("btn-start-game").disabled = !canStart;
   $("wait-nonhost-tip").classList.toggle("hidden", isHost || snap.is_spectator);
@@ -819,6 +946,8 @@ $("cfg-mode").onchange = () => {
   $("cfg-vp").value = is1v1 ? "15" : "10";
   $("cfg-balanced-dice").checked = is1v1;
   $("cfg-friendly-robber").checked = is1v1;
+  const aiSel = $("cfg-ai-count");
+  if (is1v1 && Number(aiSel.value) > 1) aiSel.value = "1";
 };
 
 $("btn-create-room").onclick = async () => {
@@ -832,6 +961,7 @@ $("btn-create-room").onclick = async () => {
     friendly_robber: $("cfg-friendly-robber").checked,
     infinite_bank: $("cfg-infinite-bank").checked,
     turn_timeout_sec: $("cfg-timeout").value ? Number($("cfg-timeout").value) : null,
+    ai_count: Number($("cfg-ai-count").value || 0),
   };
   try {
     const res = await api.createRoom(name, config);
@@ -886,6 +1016,16 @@ $("btn-copy-invite").onclick = async () => {
     setTimeout(() => { $("btn-copy-invite").textContent = "复制邀请链接"; }, 1800);
   } catch (_) {
     prompt("复制邀请链接发给好友：", link);
+  }
+};
+
+$("btn-add-ai").onclick = async () => {
+  showLobbyError("waiting-error", "");
+  try {
+    const res = await api.addAi(appState.session.room_code, appState.session.token);
+    if (res.state) onRoomState(res.state);
+  } catch (err) {
+    showLobbyError("waiting-error", err.message);
   }
 };
 
@@ -957,12 +1097,27 @@ $("chat-form").onsubmit = async (ev) => {
 };
 
 let lastEmoteAt = 0;
+function setEmoteTrayOpen(open) {
+  const tray = $("emote-tray");
+  const btn = $("btn-emote-toggle");
+  if (!tray || !btn) return;
+  tray.classList.toggle("hidden", !open);
+  btn.textContent = open ? "✕" : "😊";
+  btn.classList.toggle("open", open);
+}
+
+$("btn-emote-toggle").onclick = () => {
+  const tray = $("emote-tray");
+  setEmoteTrayOpen(tray.classList.contains("hidden"));
+};
+
 document.querySelectorAll(".emote-btn").forEach((btn) => {
   btn.onclick = async () => {
     if (!appState.session) return;
     const now = Date.now();
     if (now - lastEmoteAt < 800) return;
     lastEmoteAt = now;
+    if (window.innerWidth <= 820) setEmoteTrayOpen(false);
     try {
       const res = await api.sendEmote(appState.session.room_code, appState.session.token, btn.dataset.emote);
       if (res.state) onRoomState(res.state);
@@ -972,12 +1127,7 @@ document.querySelectorAll(".emote-btn").forEach((btn) => {
   };
 });
 
-$("btn-emote-more").onclick = () => {
-  const extras = document.querySelectorAll("#emote-bar .emote-extra");
-  const opening = extras.length && extras[0].classList.contains("hidden");
-  extras.forEach((b) => b.classList.toggle("hidden", !opening));
-  $("btn-emote-more").textContent = opening ? "−" : "＋";
-};
+$("spotlight-banner").onclick = () => dismissSpotlight();
 
 $("btn-leave-spectate").onclick = async () => {
   if (appState.session) {
@@ -1008,13 +1158,6 @@ $("btn-dev-fill").onclick = async () => {
 
 // ==================== STARTUP: STATIC SVG INIT + URL ?room=XXXX + RECONNECT ====================
 (function init() {
-  // Populate static custom SVG icons (zero OS emoji fallback)
-  $("award-army-icon").innerHTML = HUD_SVG.knight;
-  $("award-road-icon").innerHTML = HUD_SVG.road;
-  $("cost-road").innerHTML = renderCostIcons(BUILD_COSTS.road);
-  $("cost-settlement").innerHTML = renderCostIcons(BUILD_COSTS.settlement);
-  $("cost-city").innerHTML = renderCostIcons(BUILD_COSTS.city);
-  $("cost-dev").innerHTML = renderCostIcons(BUILD_COSTS.dev_card);
   $("die-1").innerHTML = renderDieSvg("?", "red");
   $("die-2").innerHTML = renderDieSvg("?", "yellow");
 

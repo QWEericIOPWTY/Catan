@@ -69,6 +69,10 @@ export const api = {
     apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/config`, { config }, token),
   startGame: (code, token) =>
     apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/start`, {}, token),
+  addAi: (code, token, name = null) =>
+    apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/add_ai`, name ? { name } : {}, token),
+  removeAi: (code, token, targetPlayerId) =>
+    apiJson("POST", `/api/rooms/${encodeURIComponent(code)}/remove_ai`, { target_player_id: targetPlayerId }, token),
   setAutopilot: (code, token, targetPlayerId, enabled) =>
     apiJson(
       "POST",

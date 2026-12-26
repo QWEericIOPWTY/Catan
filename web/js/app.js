@@ -56,7 +56,7 @@ function renderCostIcons(costObj) {
   for (const r of RESOURCES) {
     const n = costObj[r] || 0;
     for (let i = 0; i < n; i++) {
-      html += RESOURCE_META[r].svg;
+      html += `<span class="cost-pip res-${r}" title="${RESOURCE_META[r].label}">${RESOURCE_META[r].svg}</span>`;
     }
   }
   return html;
@@ -695,7 +695,7 @@ function renderGame() {
     $("die-2").innerHTML = renderDieSvg("?", "yellow");
   }
 
-  // 2. Desktop Left Heraldic Players HUD (Fig 1 & 2) + Mobile Top Bar
+  // 2. Desktop Left Player Cards HUD + Mobile Top Bar
   const seatMap = Object.fromEntries(snap.seats.map((s) => [s.player_id, s]));
   $("desktop-players-list").innerHTML = g.players.map((p) => {
     const isAct = p.player_id === g.current_player_id;
@@ -705,30 +705,28 @@ function renderGame() {
     const pColor = PLAYER_COLORS[p.color] || "#555";
     const initial = (p.name || "?").trim().slice(0, 1).toUpperCase();
     return `
-      <div class="player-herald ${isAct ? "active-turn" : ""}">
-        <div class="hex-avatar-wrap">
-          <div class="hex-avatar" style="background:${pColor};">${esc(initial)}</div>
-          <div class="vp-diamond-badge" title="胜利分"><span>${vpDisplay}</span></div>
-        </div>
-        <div class="player-ribbon-col">
-          <div class="name-swallowtail" style="background:${pColor};">
-            ${esc(p.name)}${p.player_id === snap.viewer_id ? " (你)" : ""}${!seat.connected ? " [离线]" : ""}
+      <div class="player-card parchment-card ${isAct ? "active-turn" : ""}" style="--pcolor:${pColor};">
+        <div class="pcard-head" style="background:${pColor};">
+          <div class="pcard-avatar">${esc(initial)}</div>
+          <div class="pcard-name" title="${esc(p.name)}">
+            ${esc(p.name)}${p.player_id === snap.viewer_id ? " (你)" : ""}${seat.is_ai ? " [电脑]" : ""}${!seat.connected ? " [离线]" : ""}
           </div>
-          <div class="pennant-row">
-            <div class="mini-pennant" title="资源手牌数">${HUD_SVG.bag}<b>${p.hand_size}</b></div>
-            <div class="mini-pennant" title="未打发展卡">${HUD_SVG.dev}<b>${p.unplayed_dev_cards}</b></div>
-            <div class="mini-pennant" title="已打骑士数">${HUD_SVG.knight}<b>${p.knights_played}</b></div>
-            <div class="mini-pennant" title="最长道路">${HUD_SVG.road}<b>${p.longest_road_length}</b></div>
-          </div>
-          ${isHost && !seat.connected ? `
-            <div class="autopilot-chip">
-              <span>极简托管</span>
-              <button class="btn btn-sm ${seat.autopilot ? "btn-gold" : "btn-ghost"}" data-auto-pid="${p.player_id}" data-auto-val="${!seat.autopilot}">
-                ${seat.autopilot ? "已开启" : "开启"}
-              </button>
-            </div>` : ""}
+          <div class="pcard-vp" title="胜利分">${vpDisplay} 分</div>
         </div>
-        ${isDiscarding ? `<div class="acting-bubble">…</div>` : ""}
+        <div class="pstat-grid">
+          <div class="pstat-cell" title="资源手牌数">${HUD_SVG.bag}<span class="pstat-lbl">手牌</span><b>${p.hand_size}</b></div>
+          <div class="pstat-cell" title="未打发展卡">${HUD_SVG.dev}<span class="pstat-lbl">发展卡</span><b>${p.unplayed_dev_cards}</b></div>
+          <div class="pstat-cell" title="已打骑士数">${HUD_SVG.knight}<span class="pstat-lbl">骑士</span><b>${p.knights_played}</b></div>
+          <div class="pstat-cell" title="最长道路">${HUD_SVG.road}<span class="pstat-lbl">道路</span><b>${p.longest_road_length}</b></div>
+        </div>
+        ${isHost && !seat.connected && !seat.is_ai ? `
+          <div class="autopilot-chip">
+            <span>极简托管</span>
+            <button class="btn btn-sm ${seat.autopilot ? "btn-gold" : "btn-ghost"}" data-auto-pid="${p.player_id}" data-auto-val="${!seat.autopilot}">
+              ${seat.autopilot ? "已开启" : "开启"}
+            </button>
+          </div>` : ""}
+        ${isDiscarding ? `<div class="acting-bubble">弃牌中…</div>` : ""}
       </div>
     `;
   }).join("");
@@ -792,10 +790,13 @@ function renderGame() {
         : `${cur}`;
       const rate = me.bank_rates ? `${me.bank_rates[r]}:1` : "";
       return `
-        <div class="res-chip ${cur === 0 ? "res-empty" : ""}" title="${RESOURCE_META[r].label}（银行汇率 ${rate}）">
+        <div class="res-chip res-${r} ${cur === 0 ? "res-empty" : ""}" title="${RESOURCE_META[r].label}（银行汇率 ${rate}）">
+          <div class="res-tag">${RESOURCE_META[r].label}</div>
           <img src="${RESOURCE_CARD_IMG[r]}" class="res-card-art" alt="${RESOURCE_META[r].label}" decoding="async" draggable="false" />
-          <span class="res-count">${countHtml}</span>
-          <span class="res-rate">${rate}</span>
+          <div class="res-meta-row">
+            <span class="res-count">${countHtml}</span>
+            <span class="res-rate">${rate}</span>
+          </div>
         </div>
       `;
     }).join("");

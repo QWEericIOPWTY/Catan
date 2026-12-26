@@ -47,14 +47,15 @@ export const HUD_SVG = {
 export function renderDieSvg(val, variant = "red") {
   const n = Number(val);
   if (n >= 1 && n <= 6) {
-    return `<img src="/assets/opt/die-${n}.webp" class="die-svg die-img die-${variant}" alt="${n}" decoding="async" draggable="false" />`;
+    return `<img src="/assets/opt/die-${n}.webp" class="die-svg die-img die-${variant}" alt="${n}" decoding="async" draggable="false" ${RETRY_ATTR} />`;
   }
 
   const bg = variant === "red" ? "#c92a2a" : "#f2c94c";
   const pip = variant === "red" ? "#ffe066" : "#b82920";
   const border = variant === "red" ? "#8c1b1b" : "#c79a1e";
-  return `<svg viewBox="0 0 40 40" class="die-svg">
-    <rect x="2" y="2" width="36" height="36" rx="8" fill="${bg}" stroke="${border}" stroke-width="2.5"/>
-    <text x="20" y="26" text-anchor="middle" font-size="18" font-weight="900" fill="${pip}">?</text>
+  return `<svg viewBox="0 0 48 48" class="die-svg">
+    <rect x="2" y="2" width="44" height="44" rx="10" fill="${bg}" stroke="${border}" stroke-width="3"/>
+    <rect x="5" y="5" width="38" height="12" rx="6" fill="#ffffff" opacity="0.16"/>
+    <text x="24" y="31" text-anchor="middle" font-size="22" font-weight="900" fill="${pip}">?</text>
   </svg>`;
 }

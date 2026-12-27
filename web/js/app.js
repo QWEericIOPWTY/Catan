@@ -17,6 +17,8 @@ const appState = {
   buildMode: null,    // "road" | "settlement" | "city" | null
   pendingConfirm: null, // { action, payload, targetId, label, cost }
   lastDiceKey: null,
+  prevResources: null, // { brick, wood, sheep, wheat, ore } for +1/-1 change popups
+  recentResDeltas: {}, // { res: { delta, expiresAt } }
   lastSeenEventSeq: null,
   lastRollReminderId: 0,
   seenEmoteIds: new Set(),
@@ -83,6 +85,8 @@ function returnToLobby() {
   appState.buildMode = null;
   appState.pendingConfirm = null;
   appState.lastDiceKey = null;
+  appState.prevResources = null;
+  appState.recentResDeltas = {};
   appState.lastSeenEventSeq = null;
   appState.lastRollReminderId = 0;
   appState.seenEmoteIds.clear();
@@ -779,23 +783,48 @@ function renderGame() {
   document.querySelector(".bottom-dock").classList.toggle("hidden", Boolean(snap.is_spectator));
   $("dev-toolbar").classList.toggle("hidden", !(DEV_MODE && !snap.is_spectator && g.phase !== "GAME_OVER"));
 
-  // 3. Bottom personal resources bar with custom mini-hex SVGs & LIVE COST DELTA PREVIEW
+  // 3. Bottom personal resources bar with +1/-1 gain/loss popups & LIVE COST DELTA PREVIEW
   const previewCost = appState.pendingConfirm?.cost || (appState.buildMode ? BUILD_COSTS[appState.buildMode] : null);
   if (me && me.resources) {
+    const nowMs = Date.now();
+    const newChanges = {};
+    if (appState.prevResources) {
+      for (const r of RESOURCES) {
+        const diff = (me.resources[r] || 0) - (appState.prevResources[r] || 0);
+        if (diff !== 0) {
+          newChanges[r] = diff;
+          appState.recentResDeltas[r] = { delta: diff, expiresAt: nowMs + 2800 };
+        }
+      }
+    }
+    appState.prevResources = { ...me.resources };
+
     $("my-resources-bar").innerHTML = RESOURCES.map((r) => {
       const cur = me.resources[r] || 0;
       const cost = previewCost ? (previewCost[r] || 0) : 0;
       const countHtml = cost > 0
         ? `${cur}<span class="delta-down">→${Math.max(0, cur - cost)}</span>`
         : `${cur}`;
-      const rate = me.bank_rates ? `${me.bank_rates[r]}:1` : "";
+      const rateNum = me.bank_rates ? me.bank_rates[r] : 4;
+      const rate = `${rateNum}:1`;
+      const rec = appState.recentResDeltas[r];
+      const activeRec = rec && rec.expiresAt > nowMs ? rec : null;
+      const freshDiff = newChanges[r] || 0;
+      const flashCls = freshDiff > 0 ? "res-flash-gain" : freshDiff < 0 ? "res-flash-loss" : "";
+      const floatHtml = freshDiff !== 0
+        ? `<span class="res-delta-float ${freshDiff > 0 ? "gain" : "loss"}">${freshDiff > 0 ? `+${freshDiff}` : freshDiff}</span>`
+        : "";
+      const inlineDeltaHtml = !cost && activeRec
+        ? `<span class="res-delta-pill ${activeRec.delta > 0 ? "gain" : "loss"}">${activeRec.delta > 0 ? `+${activeRec.delta}` : activeRec.delta}</span>`
+        : "";
       return `
-        <div class="res-chip res-${r} ${cur === 0 ? "res-empty" : ""}" title="${RESOURCE_META[r].label}（银行汇率 ${rate}）">
+        <div class="res-chip res-${r} ${cur === 0 ? "res-empty" : ""} ${flashCls}" title="${RESOURCE_META[r].label}（当前 ${cur} 张 · 银行汇率 ${rate}）">
+          ${floatHtml}
           <div class="res-tag">${RESOURCE_META[r].label}</div>
           <img src="${RESOURCE_CARD_IMG[r]}" class="res-card-art" alt="${RESOURCE_META[r].label}" decoding="async" draggable="false" />
           <div class="res-meta-row">
-            <span class="res-count">${countHtml}</span>
-            <span class="res-rate">${rate}</span>
+            <span class="res-count">${countHtml}${inlineDeltaHtml}</span>
+            <span class="res-rate ${rateNum === 2 ? "rate-port-2" : rateNum === 3 ? "rate-port-3" : ""}">${rate}</span>
           </div>
         </div>
       `;
@@ -808,12 +837,23 @@ function renderGame() {
     $("my-dev-count").textContent = me.unplayed_dev_cards;
   }
 
-  // 4. Action buttons state
+  // 4. Action buttons state + clear disabled reasons
   const isMain = la.is_active && g.phase === "MAIN";
-  $("btn-mode-road").disabled = !(isMain && (la.road_edges || []).length > 0);
-  $("btn-mode-settlement").disabled = !(isMain && (la.settlement_vertices || []).length > 0);
-  $("btn-mode-city").disabled = !(isMain && (la.city_vertices || []).length > 0);
-  $("btn-buy-dev").disabled = !(isMain && la.can_buy_dev_card);
+  const canAfford = (cost) => me?.resources && Object.entries(cost).every(([k, v]) => (me.resources[k] || 0) >= v);
+  const canRoad = isMain && (la.road_edges || []).length > 0;
+  const canSett = isMain && (la.settlement_vertices || []).length > 0;
+  const canCity = isMain && (la.city_vertices || []).length > 0;
+  const canDev = isMain && Boolean(la.can_buy_dev_card);
+
+  $("btn-mode-road").disabled = !canRoad;
+  $("btn-mode-settlement").disabled = !canSett;
+  $("btn-mode-city").disabled = !canCity;
+  $("btn-buy-dev").disabled = !canDev;
+
+  $("btn-mode-road").title = canRoad ? "点击在棋盘高亮处修建道路" : (!isMain ? "需在自己主阶段操作" : !canAfford(BUILD_COSTS.road) ? "资源不足（需 1砖 + 1木）" : "暂无合法修路位置");
+  $("btn-mode-settlement").title = canSett ? "点击在棋盘高亮处建造村庄" : (!isMain ? "需在自己主阶段操作" : !canAfford(BUILD_COSTS.settlement) ? "资源不足（需 1砖1木1羊1麦）" : (me?.settlements_left <= 0 ? "村庄棋子已用完" : "暂无合法建村点（需连接自己道路且满足间隔 2 格规则）"));
+  $("btn-mode-city").title = canCity ? "点击在己方村庄升级为城市" : (!isMain ? "需在自己主阶段操作" : !canAfford(BUILD_COSTS.city) ? "资源不足（需 2麦 + 3矿）" : (me?.cities_left <= 0 ? "城市棋子已用完" : "当前没有可升级的村庄"));
+  $("btn-buy-dev").title = canDev ? "购买 1 张发展卡" : (!isMain ? "需在自己主阶段操作" : !canAfford(BUILD_COSTS.dev_card) ? "资源不足（需 1羊1麦1矿）" : "发展卡堆已空");
 
   ["road", "settlement", "city"].forEach((m) => {
     $(`btn-mode-${m}`).classList.toggle("selected", appState.buildMode === m);

@@ -341,10 +341,10 @@ export class BoardView {
     getTintImage("/assets/opt/piece-settlement-white.webp");
     getTintImage("/assets/opt/piece-city-white.webp");
 
-    const xs = boardData.vertices.map((v) => v.x);
-    const ys = boardData.vertices.map((v) => v.y);
-    const padX = 1.5;
-    const padY = 1.75;
+    const xs = [...boardData.vertices.map((v) => v.x), ...boardData.ports.map((p) => p.x)];
+    const ys = [...boardData.vertices.map((v) => v.y), ...boardData.ports.map((p) => p.y)];
+    const padX = 0.95;
+    const padY = 1.05;
     const minX = Math.min(...xs) - padX;
     const minY = Math.min(...ys) - padY;
     const w = Math.max(...xs) - minX + padX;
@@ -514,20 +514,32 @@ export class BoardView {
       );
 
       // High-contrast terrain-colored label pill (e.g. "砖 2:1" / "任意 3:1")
-      const rateY = port.y + (port.y < cy ? -0.42 : 0.42);
-      const pillW = port.port_type === "3:1" ? 0.72 : 0.62;
+      const rateY = port.y + (port.y < cy ? -0.44 : 0.44);
+      const pillW = port.port_type === "3:1" ? 0.78 : 0.66;
+      el(
+        "rect",
+        {
+          x: (port.x - pillW / 2 + 0.02).toFixed(4),
+          y: (rateY - 0.125 + 0.025).toFixed(4),
+          width: pillW.toFixed(4),
+          height: "0.26",
+          rx: "0.1",
+          fill: "rgba(18, 12, 6, 0.42)",
+        },
+        hg
+      );
       el(
         "rect",
         {
           x: (port.x - pillW / 2).toFixed(4),
-          y: (rateY - 0.125).toFixed(4),
+          y: (rateY - 0.13).toFixed(4),
           width: pillW.toFixed(4),
-          height: "0.25",
-          rx: "0.095",
+          height: "0.26",
+          rx: "0.1",
           fill: pStyle.bg,
           stroke: pStyle.border,
-          "stroke-width": "0.026",
-          class: "rate-pill",
+          "stroke-width": "0.03",
+          class: "port-rate-pill",
         },
         hg
       );
@@ -886,42 +898,48 @@ export class BoardView {
         const tile = board.tiles[tid];
         if (!tile) continue;
         const isPicked = pendingConfirm && pendingConfirm.targetId === tid;
-        const g = el("g", { class: "legal-target" }, layer);
+        const g = el("g", { class: `legal-target robber-tile-target ${isPicked ? "picked" : ""}` }, layer);
+        // Translucent hex ring ONLY — never cover the center number token so players can read 6/8/etc.
         el(
           "polygon",
           {
-            points: hexCornerString(tile, 0.94),
-            fill: isPicked ? "rgba(15, 107, 94, 0.42)" : "rgba(196, 48, 38, 0.28)",
-            stroke: isPicked ? "#4ce0c5" : "#fff2c2",
-            "stroke-width": 0.06,
-            class: "legal-pulse",
+            points: hexCornerString(tile, 0.93),
+            fill: isPicked ? "rgba(15, 110, 98, 0.30)" : "rgba(210, 42, 34, 0.13)",
+            stroke: isPicked ? "#4ce0c5" : "#ff6b5e",
+            "stroke-width": isPicked ? 0.09 : 0.065,
+            "stroke-dasharray": isPicked ? "none" : "0.18 0.09",
+            class: "robber-hex-ring",
           },
           g
         );
+        // Small non-obstructive pill tucked near bottom of hex (below the number token)
+        const by = tile.y + 0.54;
         el(
-          "circle",
+          "rect",
           {
-            cx: tile.x,
-            cy: tile.y,
-            r: isPicked ? 0.42 : 0.35,
-            fill: isPicked ? "rgba(15, 107, 94, 0.88)" : "rgba(184, 42, 34, 0.82)",
-            stroke: "#fff8e7",
-            "stroke-width": 0.04,
+            x: (tile.x - 0.31).toFixed(4),
+            y: (by - 0.12).toFixed(4),
+            width: "0.62",
+            height: "0.24",
+            rx: "0.09",
+            fill: isPicked ? "#0f6b5e" : "rgba(180, 34, 26, 0.88)",
+            stroke: "#fff6df",
+            "stroke-width": "0.024",
           },
           g
         );
         el(
           "text",
           {
-            x: tile.x,
-            y: tile.y + 0.075,
+            x: tile.x.toFixed(4),
+            y: (by + 0.055).toFixed(4),
             "text-anchor": "middle",
-            "font-size": "0.21",
+            "font-size": "0.145",
             "font-weight": "900",
             fill: "#ffffff",
           },
           g,
-          "强盗"
+          isPicked ? "已选中" : "移至此"
         );
         g.addEventListener("click", (ev) => {
           ev.stopPropagation();

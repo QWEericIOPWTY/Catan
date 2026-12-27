@@ -391,69 +391,29 @@ export class BoardView {
       this.layers.island
     );
 
-    // Coastal sea waves
+    // Coastal sea waves (static lightweight strokes — zero continuous 60fps SVG repaint)
     for (let i = 0; i < 12; i++) {
       const a = (Math.PI / 6) * i + 0.33;
       const wr = hexR + 0.85 + (i % 3) * 0.2;
       const wx = cx + Math.cos(a) * wr;
       const wy = cy + Math.sin(a) * wr * 0.9;
-      const wave = el(
+      el(
         "path",
         { d: `M ${(wx - 0.16).toFixed(3)} ${wy.toFixed(3)} q .08 -.09 .16 0 q .08 .09 .16 0`, class: "sea-wave" },
         this.layers.island
       );
-      wave.style.animationDelay = `${(i % 5) * 0.9}s`;
     }
 
-    // 2. Ocean ambience: far waves, drifting cloud shadows, and occasional seagulls
+    // Far ocean wave accents (static to prevent mobile GPU/CPU overheating)
     for (let i = 0; i < 10; i++) {
       const wx = minX + w * ((i * 0.37 + 0.13) % 1);
       const wy = minY + h * ((i * 0.53 + 0.07) % 1);
       if (Math.hypot(wx - cx, (wy - cy) / 0.9) < hexR + 1.15) continue;
-      const wave = el(
+      el(
         "path",
         { d: `M ${(wx - 0.28).toFixed(3)} ${wy.toFixed(3)} q .14 -.16 .28 0 q .14 .16 .28 0`, class: "sea-wave far" },
         this.layers.ambient
       );
-      wave.style.animationDelay = `${(i % 7) * 1.1}s`;
-    }
-
-    [0.2, 0.52, 0.82].forEach((f, i) => {
-      const g = el("g", { class: "cloud-shadow" }, this.layers.ambient);
-      el("ellipse", { cx: 0, cy: 0, rx: 2.1 + i * 0.75, ry: 0.68 + i * 0.28, fill: "url(#cloud-soft)" }, g);
-      const y = minY + h * f;
-      const dur = 75 + i * 26;
-      g.style.setProperty("--x0", `${(minX - 2.5).toFixed(2)}px`);
-      g.style.setProperty("--y0", `${y.toFixed(2)}px`);
-      g.style.setProperty("--x1", `${(minX + w + 2.5).toFixed(2)}px`);
-      g.style.setProperty("--y1", `${(y + 0.85).toFixed(2)}px`);
-      g.style.setProperty("--dur", `${dur}s`);
-      g.style.animationDelay = `${(-dur * (0.2 + 0.28 * i)).toFixed(1)}s`;
-    });
-
-    for (let i = 0; i < 2; i++) {
-      const flock = el("g", { class: "gull-flock" }, this.layers.sky);
-      const offs = [[0, 0], [0.42, 0.18], [-0.36, 0.26]];
-      offs.slice(0, 2 + i).forEach(([dx, dy], j) => {
-        const p = el(
-          "path",
-          {
-            d: `M ${dx - 0.16} ${dy} Q ${dx - 0.08} ${dy - 0.12} ${dx} ${dy} Q ${dx + 0.08} ${dy - 0.12} ${dx + 0.16} ${dy}`,
-            class: "gull",
-          },
-          flock
-        );
-        p.style.animationDelay = `${j * 0.4}s`;
-      });
-      const y0 = minY + h * (0.16 + 0.55 * i);
-      const dur = 420;
-      const ltr = i === 0;
-      flock.style.setProperty("--x0", `${(ltr ? minX - 1.5 : minX + w + 1.5).toFixed(2)}px`);
-      flock.style.setProperty("--y0", `${y0.toFixed(2)}px`);
-      flock.style.setProperty("--x1", `${(ltr ? minX + w + 1.5 : minX - 1.5).toFixed(2)}px`);
-      flock.style.setProperty("--y1", `${(y0 + 0.55).toFixed(2)}px`);
-      flock.style.setProperty("--dur", `${dur}s`);
-      flock.style.animationDelay = `${(-dur * (0.72 + 0.5 * i)).toFixed(1)}s`;
     }
 
     // 3. Hand-drawn WebP hex tiles + fallback gradients + shine overlay + number tokens

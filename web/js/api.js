@@ -160,7 +160,11 @@ export class RealtimeClient {
 
   _startFallbackPoll() {
     if (this.pollTimer || !this.code || !this.token) return;
-    this.pollTimer = setInterval(() => this.resyncNow(), 3000);
+    this.pollTimer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        this.resyncNow();
+      }
+    }, 3000);
   }
 
   _stopFallbackPoll() {

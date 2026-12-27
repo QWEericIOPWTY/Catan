@@ -30,6 +30,7 @@ const appState = {
   unreadChat: 0,
   sideTab: "log",     // "log" | "chat"
   finalShown: false,
+  buildBtnMeta: {},   // { road, settlement, city, dev_card: { enabled, title, cost, reason } }
 };
 
 let toastTimer = null;
@@ -39,6 +40,40 @@ function showToast(msg) {
   el.classList.remove("hidden");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
+}
+
+let buildHintTimer = null;
+function hideBuildHint() {
+  clearTimeout(buildHintTimer);
+  const pop = $("build-hint-popover");
+  if (pop) pop.classList.add("hidden");
+}
+
+function showBuildHint(key) {
+  const meta = appState.buildBtnMeta[key];
+  const pop = $("build-hint-popover");
+  if (!meta || !pop) return;
+  const res = appState.room?.game?.players?.find((p) => p.player_id === appState.room.viewer_id)?.resources || null;
+  const chipsHtml = RESOURCES.filter((r) => (meta.cost[r] || 0) > 0).map((r) => {
+    const need = meta.cost[r];
+    const have = res ? (res[r] || 0) : null;
+    const lack = have !== null ? Math.max(0, need - have) : 0;
+    const stateCls = have === null ? "" : (lack > 0 ? "lack" : "ok");
+    const lackHtml = lack > 0 ? `<span class="build-hint-lack-tag">缺${lack}</span>` : "";
+    return `<span class="build-hint-chip ${stateCls}">${RESOURCE_META[r].svg}<span>${RESOURCE_META[r].label}×${need}</span>${lackHtml}</span>`;
+  }).join("");
+
+  pop.innerHTML = `
+    <div class="build-hint-head">
+      <span class="build-hint-title">${esc(meta.title)}</span>
+      <span class="build-hint-close">轻触关闭</span>
+    </div>
+    <div class="build-hint-costs">${chipsHtml}</div>
+    <div class="build-hint-reason">${esc(meta.reason)}</div>
+  `;
+  pop.classList.remove("hidden");
+  clearTimeout(buildHintTimer);
+  buildHintTimer = setTimeout(hideBuildHint, 3600);
 }
 
 function showLobbyError(id, msg) {
@@ -928,23 +963,62 @@ function renderGame() {
     $("my-dev-count").textContent = me.unplayed_dev_cards;
   }
 
-  // 4. Action buttons state + clear disabled reasons
+  // 4. Action buttons state + clickable disabled state so mobile users can tap to inspect cost recipes
   const isMain = la.is_active && g.phase === "MAIN";
   const canAfford = (cost) => me?.resources && Object.entries(cost).every(([k, v]) => (me.resources[k] || 0) >= v);
+  const missingText = (cost) => {
+    if (!me?.resources) return "";
+    const lacks = RESOURCES
+      .filter((r) => (cost[r] || 0) > (me.resources[r] || 0))
+      .map((r) => `${(cost[r] || 0) - (me.resources[r] || 0)}${RESOURCE_META[r].label}`);
+    return lacks.length ? `资源不足，还缺：${lacks.join("、")}` : "资源不足";
+  };
   const canRoad = isMain && (la.road_edges || []).length > 0;
   const canSett = isMain && (la.settlement_vertices || []).length > 0;
   const canCity = isMain && (la.city_vertices || []).length > 0;
   const canDev = isMain && Boolean(la.can_buy_dev_card);
 
-  $("btn-mode-road").disabled = !canRoad;
-  $("btn-mode-settlement").disabled = !canSett;
-  $("btn-mode-city").disabled = !canCity;
-  $("btn-buy-dev").disabled = !canDev;
+  const roadReason = !isMain
+    ? "需在自己主行动阶段操作"
+    : !canAfford(BUILD_COSTS.road)
+      ? missingText(BUILD_COSTS.road)
+      : (me?.roads_left <= 0 ? "道路棋子已用完" : "暂无合法修路位置");
+  const settReason = !isMain
+    ? "需在自己主行动阶段操作"
+    : !canAfford(BUILD_COSTS.settlement)
+      ? missingText(BUILD_COSTS.settlement)
+      : (me?.settlements_left <= 0 ? "村庄棋子已用完" : "暂无合法建村点（需连接己方道路且满足间隔 2 格规则）");
+  const cityReason = !isMain
+    ? "需在自己主行动阶段操作"
+    : !canAfford(BUILD_COSTS.city)
+      ? missingText(BUILD_COSTS.city)
+      : (me?.cities_left <= 0 ? "城市棋子已用完" : "当前没有可升级的村庄");
+  const devReason = !isMain
+    ? "需在自己主行动阶段操作"
+    : !canAfford(BUILD_COSTS.dev_card)
+      ? missingText(BUILD_COSTS.dev_card)
+      : "发展卡堆已空";
 
-  $("btn-mode-road").title = canRoad ? "点击在棋盘高亮处修建道路" : (!isMain ? "需在自己主阶段操作" : !canAfford(BUILD_COSTS.road) ? "资源不足（需 1砖 + 1木）" : "暂无合法修路位置");
-  $("btn-mode-settlement").title = canSett ? "点击在棋盘高亮处建造村庄" : (!isMain ? "需在自己主阶段操作" : !canAfford(BUILD_COSTS.settlement) ? "资源不足（需 1砖1木1羊1麦）" : (me?.settlements_left <= 0 ? "村庄棋子已用完" : "暂无合法建村点（需连接自己道路且满足间隔 2 格规则）"));
-  $("btn-mode-city").title = canCity ? "点击在己方村庄升级为城市" : (!isMain ? "需在自己主阶段操作" : !canAfford(BUILD_COSTS.city) ? "资源不足（需 2麦 + 3矿）" : (me?.cities_left <= 0 ? "城市棋子已用完" : "当前没有可升级的村庄"));
-  $("btn-buy-dev").title = canDev ? "购买 1 张发展卡" : (!isMain ? "需在自己主阶段操作" : !canAfford(BUILD_COSTS.dev_card) ? "资源不足（需 1羊1麦1矿）" : "发展卡堆已空");
+  appState.buildBtnMeta = {
+    road:       { enabled: canRoad, title: "修建道路 · 所需材料", cost: BUILD_COSTS.road,       reason: roadReason },
+    settlement: { enabled: canSett, title: "建造村庄 · 所需材料", cost: BUILD_COSTS.settlement, reason: settReason },
+    city:       { enabled: canCity, title: "升级城市 · 所需材料", cost: BUILD_COSTS.city,       reason: cityReason },
+    dev_card:   { enabled: canDev,  title: "购买发展卡 · 所需材料", cost: BUILD_COSTS.dev_card, reason: devReason },
+  };
+
+  const btnMap = [
+    ["btn-mode-road", canRoad, canRoad ? "点击在棋盘高亮处修建道路" : `${roadReason}（需 1砖 + 1木）`],
+    ["btn-mode-settlement", canSett, canSett ? "点击在棋盘高亮处建造村庄" : `${settReason}（需 1砖1木1羊1麦）`],
+    ["btn-mode-city", canCity, canCity ? "点击在己方村庄升级为城市" : `${cityReason}（需 2麦 + 3矿）`],
+    ["btn-buy-dev", canDev, canDev ? "购买 1 张发展卡" : `${devReason}（需 1羊1麦1矿）`],
+  ];
+  for (const [id, enabled, tip] of btnMap) {
+    const b = $(id);
+    b.disabled = false;
+    b.classList.toggle("is-disabled", !enabled);
+    b.setAttribute("aria-disabled", String(!enabled));
+    b.title = tip;
+  }
 
   ["road", "settlement", "city"].forEach((m) => {
     $(`btn-mode-${m}`).classList.toggle("selected", appState.buildMode === m);
@@ -1178,14 +1252,28 @@ $("btn-leave-waiting").onclick = async () => {
   returnToLobby();
 };
 
+$("build-hint-popover").onclick = () => hideBuildHint();
+
 ["road", "settlement", "city"].forEach((mode) => {
   $(`btn-mode-${mode}`).onclick = () => {
+    if (!appState.buildBtnMeta[mode]?.enabled) {
+      showBuildHint(mode);
+      return;
+    }
+    hideBuildHint();
     appState.buildMode = appState.buildMode === mode ? null : mode;
     appState.pendingConfirm = null;
     renderGame();
   };
 });
-$("btn-buy-dev").onclick = () => sendAction("buy_dev_card");
+$("btn-buy-dev").onclick = () => {
+  if (!appState.buildBtnMeta.dev_card?.enabled) {
+    showBuildHint("dev_card");
+    return;
+  }
+  hideBuildHint();
+  sendAction("buy_dev_card");
+};
 $("btn-roll-dice").onclick = () => sendAction("roll_dice");
 $("btn-end-turn").onclick = () => {
   appState.buildMode = null;

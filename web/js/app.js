@@ -19,6 +19,8 @@ const appState = {
   lastDiceKey: null,
   prevResources: null, // { brick, wood, sheep, wheat, ore } for +1/-1 change popups
   recentResDeltas: {}, // { res: { delta, expiresAt } }
+  prevPlayerHands: null, // { pid: hand_size } for left/mobile player hand delta highlight
+  recentPlayerHandDeltas: {}, // { pid: { delta, expiresAt } }
   lastSeenEventSeq: null,
   lastRollReminderId: 0,
   seenEmoteIds: new Set(),
@@ -87,6 +89,8 @@ function returnToLobby() {
   appState.lastDiceKey = null;
   appState.prevResources = null;
   appState.recentResDeltas = {};
+  appState.prevPlayerHands = null;
+  appState.recentPlayerHandDeltas = {};
   appState.lastSeenEventSeq = null;
   appState.lastRollReminderId = 0;
   appState.seenEmoteIds.clear();
@@ -282,7 +286,58 @@ function spawnFloatingEmote(item) {
   setTimeout(() => bubble.remove(), 2500);
 }
 
-// ==================== SPOTLIGHT BANNER (DEV CARDS & ACHIEVEMENTS) ====================
+// ==================== MONOPOLY-STYLE DEV CARD POPUP (DESKTOP & MOBILE) ====================
+const devPopupQueue = [];
+let devPopupActive = false;
+let devPopupTimer = null;
+
+function dismissDevPopup() {
+  clearTimeout(devPopupTimer);
+  const backdrop = $("dev-popup-backdrop");
+  if (backdrop) backdrop.classList.add("hidden");
+  devPopupActive = false;
+  if (devPopupQueue.length) {
+    setTimeout(showNextDevPopup, 160);
+  }
+}
+
+function showNextDevPopup() {
+  if (devPopupActive || !devPopupQueue.length) return;
+  const item = devPopupQueue.shift();
+  const backdrop = $("dev-popup-backdrop");
+  const card = $("dev-popup-card");
+  if (!backdrop || !card) return;
+  devPopupActive = true;
+
+  const duration = item.duration || 3600;
+  card.className = `dev-popup-card theme-${item.theme || "knight"}`;
+  card.innerHTML = `
+    <div class="dev-popup-player" style="background:${item.color || "#0f6e62"};">${esc(item.playerName)} 打出了发展卡</div>
+    <div class="dev-popup-art-wrap">
+      <img src="${item.img}" class="dev-popup-art" alt="${esc(item.title)}" decoding="async" />
+    </div>
+    <div class="dev-popup-title">${esc(item.title)}</div>
+    <div class="dev-popup-effect-pill">${esc(item.effectPill)}</div>
+    <div class="dev-popup-desc">${esc(item.desc)}</div>
+    <div class="dev-popup-auto-bar"><div class="dev-popup-auto-fill" style="animation-duration:${duration}ms;"></div></div>
+    <button type="button" id="btn-dev-popup-ok" class="btn btn-teal btn-sm dev-popup-ok">知道了</button>
+  `;
+  backdrop.classList.remove("hidden");
+  card.querySelector("#btn-dev-popup-ok").onclick = (ev) => {
+    ev.stopPropagation();
+    dismissDevPopup();
+  };
+  clearTimeout(devPopupTimer);
+  devPopupTimer = setTimeout(dismissDevPopup, duration);
+}
+
+function enqueueDevPopup(item) {
+  if (devPopupQueue.length >= 3) devPopupQueue.shift();
+  devPopupQueue.push(item);
+  showNextDevPopup();
+}
+
+// ==================== SPOTLIGHT BANNER (ACHIEVEMENTS) ====================
 const spotlightQueue = [];
 let spotlightActive = false;
 let spotlightTimer = null;
@@ -355,20 +410,26 @@ function consumeNewEvents(snap) {
     if (!e.seq || e.seq <= appState.lastSeenEventSeq) continue;
     if (e.type === "played_dev_card") {
       const meta = DEV_CARD_META[e.card] || { label: e.card, desc: "" };
-      let detail = `${nameOf(e.player_id)} 打出了「${meta.label}」`;
-      if (e.card === "monopoly" && e.resource) {
+      let effectPill = "立即发动效果";
+      if (e.card === "knight") {
+        effectPill = "⚔ 移动强盗 · 抢夺 1 张资源";
+      } else if (e.card === "road_building") {
+        effectPill = "🛤 免费修建最多 2 条道路";
+      } else if (e.card === "monopoly" && e.resource) {
         const rLabel = RESOURCE_META[e.resource]?.label || e.resource;
-        detail += ` · 收缴全场 ${rLabel} ×${e.total_taken || 0}`;
+        effectPill = `💰 收缴全场 ${rLabel} ×${e.total_taken || 0}`;
       } else if (e.card === "year_of_plenty" && Array.isArray(e.resources)) {
-        detail += ` · 领取 ${e.resources.map((r) => RESOURCE_META[r]?.label || r).join(" + ")}`;
+        effectPill = `🌾 领取 ${e.resources.map((r) => RESOURCE_META[r]?.label || r).join(" + ")}`;
       }
-      enqueueSpotlight({
+      enqueueDevPopup({
         img: DEV_CARD_IMG[e.card] || "/assets/opt/dev-card.webp",
-        cardArt: true,
-        title: `✨ 发动发展卡 · ${meta.label}`,
-        sub: detail,
+        theme: e.card,
+        playerName: nameOf(e.player_id),
+        title: meta.label,
+        effectPill,
+        desc: meta.desc,
         color: colorOf(e.player_id),
-        duration: 3600,
+        duration: 3800,
       });
     } else if (e.type === "longest_road_changed") {
       if (e.new_holder) {
@@ -699,8 +760,24 @@ function renderGame() {
     $("die-2").innerHTML = renderDieSvg("?", "yellow");
   }
 
-  // 2. Desktop Left Player Cards HUD + Mobile Top Bar
+  // 2. Desktop Left Player Cards HUD + Mobile Top Bar (with +N/-N hand delta highlights)
   const seatMap = Object.fromEntries(snap.seats.map((s) => [s.player_id, s]));
+  const handNowMs = Date.now();
+  const freshHandDiffs = {};
+  if (appState.prevPlayerHands) {
+    for (const p of g.players) {
+      const prevH = appState.prevPlayerHands[p.player_id];
+      if (typeof prevH === "number") {
+        const diff = p.hand_size - prevH;
+        if (diff !== 0) {
+          freshHandDiffs[p.player_id] = diff;
+          appState.recentPlayerHandDeltas[p.player_id] = { delta: diff, expiresAt: handNowMs + 2800 };
+        }
+      }
+    }
+  }
+  appState.prevPlayerHands = Object.fromEntries(g.players.map((p) => [p.player_id, p.hand_size]));
+
   $("desktop-players-list").innerHTML = g.players.map((p) => {
     const isAct = p.player_id === g.current_player_id;
     const isDiscarding = g.phase === "DISCARD" && g.pending_discards[p.player_id];
@@ -708,6 +785,13 @@ function renderGame() {
     const vpDisplay = p.player_id === snap.viewer_id ? p.total_vp : p.public_vp;
     const pColor = PLAYER_COLORS[p.color] || "#555";
     const initial = (p.name || "?").trim().slice(0, 1).toUpperCase();
+    const rec = appState.recentPlayerHandDeltas[p.player_id];
+    const activeRec = rec && rec.expiresAt > handNowMs ? rec : null;
+    const freshDiff = freshHandDiffs[p.player_id] || 0;
+    const handFlashCls = freshDiff > 0 ? "pstat-flash-gain" : freshDiff < 0 ? "pstat-flash-loss" : "";
+    const handDeltaPill = activeRec
+      ? `<span class="res-delta-pill ${activeRec.delta > 0 ? "gain" : "loss"}">${activeRec.delta > 0 ? `+${activeRec.delta}` : activeRec.delta}</span>`
+      : "";
     return `
       <div class="player-card parchment-card ${isAct ? "active-turn" : ""}" style="--pcolor:${pColor};">
         <div class="pcard-head" style="background:${pColor};">
@@ -718,7 +802,7 @@ function renderGame() {
           <div class="pcard-vp" title="胜利分">${vpDisplay} 分</div>
         </div>
         <div class="pstat-grid">
-          <div class="pstat-cell" title="资源手牌数">${HUD_SVG.bag}<span class="pstat-lbl">手牌</span><b>${p.hand_size}</b></div>
+          <div class="pstat-cell ${handFlashCls}" title="资源手牌数">${HUD_SVG.bag}<span class="pstat-lbl">手牌</span><b>${p.hand_size}</b>${handDeltaPill}</div>
           <div class="pstat-cell" title="未打发展卡">${HUD_SVG.dev}<span class="pstat-lbl">发展卡</span><b>${p.unplayed_dev_cards}</b></div>
           <div class="pstat-cell" title="已打骑士数">${HUD_SVG.knight}<span class="pstat-lbl">骑士</span><b>${p.knights_played}</b></div>
           <div class="pstat-cell" title="最长道路">${HUD_SVG.road}<span class="pstat-lbl">道路</span><b>${p.longest_road_length}</b></div>
@@ -747,15 +831,22 @@ function renderGame() {
   $("mobile-players-bar").innerHTML = g.players.map((p) => {
     const isAct = p.player_id === g.current_player_id;
     const vpDisplay = p.player_id === snap.viewer_id ? p.total_vp : p.public_vp;
+    const rec = appState.recentPlayerHandDeltas[p.player_id];
+    const activeRec = rec && rec.expiresAt > handNowMs ? rec : null;
+    const freshDiff = freshHandDiffs[p.player_id] || 0;
+    const mFlashCls = freshDiff > 0 ? "pstat-flash-gain" : freshDiff < 0 ? "pstat-flash-loss" : "";
+    const mDeltaHtml = activeRec
+      ? `<span class="res-delta-pill ${activeRec.delta > 0 ? "gain" : "loss"}">${activeRec.delta > 0 ? `+${activeRec.delta}` : activeRec.delta}</span>`
+      : "";
     return `
-      <div class="m-player-chip ${isAct ? "active-turn" : ""}">
+      <div class="m-player-chip ${isAct ? "active-turn" : ""} ${mFlashCls}">
         <div class="m-player-top">
           <span class="m-dot" style="background:${PLAYER_COLORS[p.color]};"></span>
           <span class="m-name">${esc(p.name)}</span>
           <span>${vpDisplay}分</span>
         </div>
         <div class="m-sub">
-          <span>${HUD_SVG.bag}${p.hand_size}</span>
+          <span>${HUD_SVG.bag}${p.hand_size}${mDeltaHtml}</span>
           <span>${HUD_SVG.knight}${p.knights_played}</span>
           <span>${HUD_SVG.road}${p.longest_road_length}</span>
         </div>
@@ -1169,6 +1260,7 @@ document.querySelectorAll(".emote-btn").forEach((btn) => {
 });
 
 $("spotlight-banner").onclick = () => dismissSpotlight();
+$("dev-popup-backdrop").onclick = () => dismissDevPopup();
 
 $("btn-leave-spectate").onclick = async () => {
   if (appState.session) {

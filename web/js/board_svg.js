@@ -359,7 +359,7 @@ export class BoardView {
     this._applyVB();
 
     this.layers = {};
-    for (const name of ["ambient", "island", "hexes", "tokens", "harbors", "roads", "buildings", "robber", "sky", "hotspots"]) {
+    for (const name of ["ambient", "island", "hexes", "tokens", "harbors", "roads", "roadHubs", "buildings", "robber", "sky", "hotspots"]) {
       this.layers[name] = el("g", { id: `layer-${name}` }, this.vpG);
     }
 
@@ -480,50 +480,76 @@ export class BoardView {
       }
     }
 
-    // 4. Tactile wooden dock piers + terrain-colored harbor medallions & labeled rate pills
+    // 4. Authentic tabletop Catan harbors: two short wooden plank jetties at coastal vertices + cove ship medallion + colored sail badge
     for (const port of boardData.ports) {
       const [v1, v2] = port.vertex_ids.map((vid) => boardData.vertices[vid]);
       const pStyle = PORT_STYLE[port.port_type] || PORT_STYLE["3:1"];
       const hg = el("g", { class: "harbor-group" }, this.layers.harbors);
 
-      // Wooden pier beams connecting port medallion to its two coastal build vertices
+      // Outward unit normal from coastal edge midpoint toward water
+      const mx = (v1.x + v2.x) / 2;
+      const my = (v1.y + v2.y) / 2;
+      let nx = port.x - mx;
+      let ny = port.y - my;
+      const nlen = Math.hypot(nx, ny) || 1;
+      nx /= nlen;
+      ny /= nlen;
+      const angleDeg = (Math.atan2(ny, nx) * 180) / Math.PI;
+
+      // Two short chunky wooden plank jetties extending out from v1 and v2 into the bay (real Catan board style)
       for (const v of [v1, v2]) {
-        el("line", { x1: port.x, y1: port.y, x2: v.x, y2: v.y, class: "harbor-pier-edge" }, hg);
-        el("line", { x1: port.x, y1: port.y, x2: v.x, y2: v.y, class: "harbor-pier-fill" }, hg);
-        // Coastal mooring pin marking the exact vertex that grants this port
-        el("circle", { cx: v.x, cy: v.y, r: 0.085, fill: pStyle.bg, stroke: "#fff9e6", "stroke-width": 0.028 }, hg);
+        const jg = el(
+          "g",
+          { transform: `translate(${v.x.toFixed(4)}, ${v.y.toFixed(4)}) rotate(${angleDeg.toFixed(1)})` },
+          hg
+        );
+        // Water foam shadow under jetty
+        el("rect", { x: -0.02, y: -0.095, width: 0.30, height: 0.19, rx: 0.04, fill: "rgba(255,255,255,0.28)" }, jg);
+        // Main wooden pier body
+        el("rect", { x: -0.01, y: -0.075, width: 0.27, height: 0.15, rx: 0.025, fill: "#b5844c", stroke: "#5c3918", "stroke-width": 0.022 }, jg);
+        // Wooden plank slat lines
+        for (const px of [0.06, 0.13, 0.20]) {
+          el("line", { x1: px, y1: -0.072, x2: px, y2: 0.072, stroke: "#6e461f", "stroke-width": 0.014 }, jg);
+        }
+        // Subtle coastal vertex indicator dot
+        el("circle", { cx: 0, cy: 0, r: 0.055, fill: "#fff9e6", stroke: pStyle.bg, "stroke-width": 0.022 }, jg);
       }
 
-      // Drop shadow + terrain-colored outer ring + warm backing + WebP emblem
-      el("circle", { cx: port.x + 0.025, cy: port.y + 0.04, r: 0.37, fill: "rgba(35, 22, 8, 0.34)" }, hg);
-      el("circle", { cx: port.x, cy: port.y, r: 0.36, fill: pStyle.bg, stroke: pStyle.border, "stroke-width": 0.04 }, hg);
-      el("circle", { cx: port.x, cy: port.y, r: 0.28, fill: "#fbf1d6" }, hg);
+      // Harbor cove position nestled neatly between the two jetties
+      const hx = mx + nx * 0.56;
+      const hy = my + ny * 0.56;
+
+      // Soft sea-foam ripple ring under harbor ship
+      el("circle", { cx: hx, cy: hy, r: 0.36, fill: "rgba(255,255,255,0.16)", stroke: "rgba(255,255,255,0.38)", "stroke-width": 0.018, "stroke-dasharray": "0.09 0.06" }, hg);
+      // Warm emblem disc with terrain-colored trim
+      el("circle", { cx: hx + 0.02, cy: hy + 0.03, r: 0.31, fill: "rgba(20, 32, 46, 0.32)" }, hg);
+      el("circle", { cx: hx, cy: hy, r: 0.30, fill: "#fbf1d6", stroke: pStyle.bg, "stroke-width": 0.045 }, hg);
 
       const imgType = port.port_type === "3:1" ? "any" : port.port_type;
       el(
         "image",
         {
           href: `/assets/opt/harbor-${imgType}.webp`,
-          x: (port.x - 0.31).toFixed(4),
-          y: (port.y - 0.31).toFixed(4),
-          width: "0.62",
-          height: "0.62",
+          x: (hx - 0.27).toFixed(4),
+          y: (hy - 0.27).toFixed(4),
+          width: "0.54",
+          height: "0.54",
           class: "hex-img",
         },
         hg
       );
 
-      // High-contrast terrain-colored label pill (e.g. "砖 2:1" / "任意 3:1")
-      const rateY = port.y + (port.y < cy ? -0.44 : 0.44);
-      const pillW = port.port_type === "3:1" ? 0.78 : 0.66;
+      // Crisp sail-style rate badge tucked cleanly on the outer side of the cove
+      const rateY = hy + (hy < cy ? -0.37 : 0.37);
+      const pillW = port.port_type === "3:1" ? 0.74 : 0.62;
       el(
         "rect",
         {
-          x: (port.x - pillW / 2 + 0.02).toFixed(4),
-          y: (rateY - 0.125 + 0.025).toFixed(4),
+          x: (hx - pillW / 2 + 0.018).toFixed(4),
+          y: (rateY - 0.115 + 0.022).toFixed(4),
           width: pillW.toFixed(4),
-          height: "0.26",
-          rx: "0.1",
+          height: "0.23",
+          rx: "0.09",
           fill: "rgba(18, 12, 6, 0.42)",
         },
         hg
@@ -531,14 +557,14 @@ export class BoardView {
       el(
         "rect",
         {
-          x: (port.x - pillW / 2).toFixed(4),
-          y: (rateY - 0.13).toFixed(4),
+          x: (hx - pillW / 2).toFixed(4),
+          y: (rateY - 0.12).toFixed(4),
           width: pillW.toFixed(4),
-          height: "0.26",
-          rx: "0.1",
+          height: "0.23",
+          rx: "0.09",
           fill: pStyle.bg,
           stroke: pStyle.border,
-          "stroke-width": "0.03",
+          "stroke-width": "0.026",
           class: "port-rate-pill",
         },
         hg
@@ -546,8 +572,8 @@ export class BoardView {
       el(
         "text",
         {
-          x: port.x.toFixed(4),
-          y: (rateY + 0.068).toFixed(4),
+          x: hx.toFixed(4),
+          y: (rateY + 0.058).toFixed(4),
           class: "harbor-rate",
         },
         hg,
@@ -733,14 +759,44 @@ export class BoardView {
       if (!edge) continue;
       const v1 = board.vertices[edge.vertex_ids[0]];
       const v2 = board.vertices[edge.vertex_ids[1]];
-      const x1 = v1.x + (v2.x - v1.x) * 0.04;
-      const y1 = v1.y + (v2.y - v1.y) * 0.04;
-      const x2 = v1.x + (v2.x - v1.x) * 0.96;
-      const y2 = v1.y + (v2.y - v1.y) * 0.96;
+      const x1 = v1.x + (v2.x - v1.x) * 0.02;
+      const y1 = v1.y + (v2.y - v1.y) * 0.02;
+      const x2 = v1.x + (v2.x - v1.x) * 0.98;
+      const y2 = v1.y + (v2.y - v1.y) * 0.98;
       const g = el("g", { class: "road-pop" }, this.layers.roads);
-      el("line", { x1, y1, x2, y2, stroke: "rgba(255,253,247,0.92)", "stroke-width": 0.145, "stroke-linecap": "round" }, g);
+      el("line", { x1, y1, x2, y2, stroke: "rgba(255,253,247,0.95)", "stroke-width": 0.145, "stroke-linecap": "round" }, g);
       el("line", { x1, y1, x2, y2, stroke: colorByPlayer[owner] || "#333", "stroke-width": 0.095, "stroke-linecap": "round" }, g);
       this.roadEls.set(eid, { el: g });
+    }
+
+    // Clean white junction hub circles wherever 2+ roads meet at an unbuilt vertex
+    if (this.layers.roadHubs) {
+      while (this.layers.roadHubs.firstChild) this.layers.roadHubs.removeChild(this.layers.roadHubs.firstChild);
+      const roadCountByVertex = new Map();
+      for (const eid of Object.keys(roads)) {
+        const edge = board.edges[Number(eid)];
+        if (!edge) continue;
+        for (const vid of edge.vertex_ids) {
+          roadCountByVertex.set(vid, (roadCountByVertex.get(vid) || 0) + 1);
+        }
+      }
+      for (const [vid, cnt] of roadCountByVertex.entries()) {
+        if (cnt < 2 || buildings[String(vid)]) continue;
+        const v = board.vertices[vid];
+        if (!v) continue;
+        el(
+          "circle",
+          {
+            cx: v.x.toFixed(4),
+            cy: v.y.toFixed(4),
+            r: "0.088",
+            fill: "#fffdf7",
+            stroke: "rgba(76, 56, 30, 0.38)",
+            "stroke-width": "0.018",
+          },
+          this.layers.roadHubs
+        );
+      }
     }
 
     // Buildings: settlement / city tinted white WebP with instant SVG fallback

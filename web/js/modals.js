@@ -619,7 +619,7 @@ export class ModalManager {
       for (const r of RESOURCES) {
         if ((picked[r] || 0) > 0) payload[r] = picked[r];
       }
-      const ok = await this.actions.sendAction("pick_gold_resources", { resources: payload });
+      const ok = await this.actions.sendAction("pick_gold_resources", { cards: payload });
       if (ok) this.close();
     };
   }

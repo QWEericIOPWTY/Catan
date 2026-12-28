@@ -1,19 +1,17 @@
 /**
- * Upgraded SVG Catan board renderer adopting lightweight hand-drawn WebP art:
- * - Persistent SVG layer hierarchy (no full-DOM wipe on every state update)
- * - Organic irregular island shoal & sandy coastline + ocean waves, drifting cloud shadows, and seagulls
- * - Hand-drawn WebP terrain hexes with radial-gradient fallback and Safari-safe producing shine overlay
- * - Rope-medallion WebP harbor badges with smart outer-side 2:1 / 3:1 rate pills
- * - Canvas-multiply real-time player-color tinted settlement/city pieces + robber figurine (with SVG fallback)
- * - Cursor/pinch-anchored smooth pan & zoom via viewport transform (zero Chrome SVG image flicker)
- * - Spiral board intro animation (auto-skips on click or prefers-reduced-motion)
+ * Upgraded SVG Catan board renderer supporting both Classic (single-island) and
+ * Seafarers (multi-island, ships, pirate, gold river, incremental fog reveal):
+ * - 13-layer persistent SVG hierarchy (zero full-DOM wipe on state update or fog reveal)
+ * - Classic single-island organic blob coastline vs. Seafarers rounded-stroke multi-island shoal/sand
+ * - Zero SVG blur/shadow filters & zero 60fps continuous SVG animations
+ * - rAF-throttled pan/zoom via viewport transform (single-frame panFrame coalescing)
+ * - Dynamic board.bounds viewBox padding & mobile MAX_ZOOM=4.8 for 42-hex Seafarers maps
  */
 
 import { NUMBER_PIPS, PLAYER_COLORS } from "./theme.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const HEX_W = Math.sqrt(3);
-const MAX_ZOOM = 3.5;
 
 const TERRAIN_GRAD = {
   forest: ["#4fae6e", "#2a8449"],
@@ -22,6 +20,9 @@ const TERRAIN_GRAD = {
   fields: ["#f5d76e", "#dcae33"],
   mountains: ["#b7c0c8", "#8493a0"],
   desert: ["#efe0b0", "#d8c081"],
+  gold: ["#f7df6e", "#c98b18"],
+  fog: ["#88aec4", "#517891"],
+  sea: ["#166a94", "#0e486c"],
 };
 
 const PORT_STYLE = {
@@ -106,15 +107,22 @@ export class BoardView {
     this.baseVB = null;
     this.vb = null;
     this.vbAnim = 0;
+    this.panFrame = 0;
+    this.maxZoom = 3.5;
     this.vpG = null;
     this.layers = {};
     this.isle = null;
+    this.isMultiIsland = false;
 
+    this.tileEls = new Map();
     this.roadEls = new Map();
+    this.shipEls = new Map();
     this.buildingEls = new Map();
     this.tokenEls = new Map();
     this.robberEl = null;
+    this.pirateEl = null;
     this.lastRobberTile = null;
+    this.lastPirateTile = null;
     this.lastGame = null;
     this.tintFrame = 0;
     this.introHandle = null;
@@ -127,14 +135,22 @@ export class BoardView {
       this.introHandle.finish();
       this.introHandle = null;
     }
+    cancelAnimationFrame(this.vbAnim);
+    cancelAnimationFrame(this.panFrame);
+    this.panFrame = 0;
     this.board = null;
     this.boardSig = null;
+    this.isMultiIsland = false;
     this.lastGame = null;
     this.lastRobberTile = null;
+    this.lastPirateTile = null;
+    this.tileEls.clear();
     this.roadEls.clear();
+    this.shipEls.clear();
     this.buildingEls.clear();
     this.tokenEls.clear();
     this.robberEl = null;
+    this.pirateEl = null;
     this.svg.innerHTML = "";
   }
 
@@ -148,9 +164,17 @@ export class BoardView {
     );
   }
 
+  _scheduleApplyVB() {
+    if (this.panFrame) return;
+    this.panFrame = requestAnimationFrame(() => {
+      this.panFrame = 0;
+      this._applyVB();
+    });
+  }
+
   _clampVB() {
     if (!this.baseVB || !this.vb) return;
-    const minW = this.baseVB.w / MAX_ZOOM;
+    const minW = this.baseVB.w / this.maxZoom;
     this.vb.w = Math.min(this.baseVB.w, Math.max(minW, this.vb.w));
     this.vb.h = this.vb.w * (this.baseVB.h / this.baseVB.w);
     this.vb.x = Math.min(this.baseVB.x + this.baseVB.w - this.vb.w, Math.max(this.baseVB.x, this.vb.x));
@@ -189,7 +213,7 @@ export class BoardView {
     this.vbAnim = requestAnimationFrame(step);
   }
 
-  zoomAt(factor, px, py, smooth = px === undefined) {
+  zoomAt(factor, px, py, smooth = px === undefined, coalesce = false) {
     if (!this.vb || !this.baseVB) return;
     if (px === undefined) {
       px = this.vb.x + this.vb.w / 2;
@@ -211,7 +235,8 @@ export class BoardView {
     } else {
       cancelAnimationFrame(this.vbAnim);
       this.vb = clamped;
-      this._applyVB();
+      if (coalesce) this._scheduleApplyVB();
+      else this._applyVB();
     }
   }
 
@@ -240,7 +265,7 @@ export class BoardView {
         e.preventDefault();
         const pt = this._svgPoint(e.clientX, e.clientY);
         const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-        this.zoomAt(factor, pt.x, pt.y, false);
+        this.zoomAt(factor, pt.x, pt.y, false, true);
       },
       { passive: false }
     );
@@ -265,7 +290,7 @@ export class BoardView {
       this.vb.x -= p1.x - p0.x;
       this.vb.y -= p1.y - p0.y;
       this._clampVB();
-      this._applyVB();
+      this._scheduleApplyVB();
     });
 
     window.addEventListener("pointerup", () => {
@@ -298,7 +323,7 @@ export class BoardView {
           const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
           const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
           const pt = this._svgPoint(midX, midY);
-          this.zoomAt(dist / pinchDist, pt.x, pt.y, false);
+          this.zoomAt(dist / pinchDist, pt.x, pt.y, false, true);
           pinchDist = dist;
         }
       },
@@ -322,20 +347,202 @@ export class BoardView {
     const tok = el("radialGradient", { id: "token-face", cx: "50%", cy: "38%", r: "72%" }, defs);
     el("stop", { offset: "0%", "stop-color": "#fdf7e4" }, tok);
     el("stop", { offset: "100%", "stop-color": "#ebd9ab" }, tok);
+  }
 
-    const cloud = el("radialGradient", { id: "cloud-soft" }, defs);
-    el("stop", { offset: "0%", "stop-color": "rgba(25,45,65,.18)" }, cloud);
-    el("stop", { offset: "70%", "stop-color": "rgba(25,45,65,.11)" }, cloud);
-    el("stop", { offset: "100%", "stop-color": "rgba(25,45,65,0)" }, cloud);
+  _drawIslandCoastTile(tile) {
+    if (!this.layers.islandShoal || !this.layers.islandSand) return;
+    el(
+      "polygon",
+      {
+        points: hexCornerString(tile, 1.30),
+        fill: "rgba(195,232,244,0.28)",
+        stroke: "rgba(195,232,244,0.28)",
+        "stroke-width": 0.22,
+        "stroke-linejoin": "round",
+      },
+      this.layers.islandShoal
+    );
+    el(
+      "polygon",
+      {
+        points: hexCornerString(tile, 1.15),
+        fill: "url(#island-sand)",
+        stroke: "#e5cf95",
+        "stroke-width": 0.16,
+        "stroke-linejoin": "round",
+      },
+      this.layers.islandSand
+    );
+  }
+
+  _renderTileContent(g, tile) {
+    while (g.firstChild) g.removeChild(g.firstChild);
+    const isFog = Boolean(tile.is_fog || tile.terrain === "fog");
+
+    if (tile.terrain === "sea") {
+      el(
+        "polygon",
+        {
+          points: hexCornerString(tile, 0.995),
+          fill: "rgba(14,72,108,0.10)",
+          stroke: "rgba(255,255,255,0.12)",
+          "stroke-width": 0.025,
+        },
+        g
+      );
+      return;
+    }
+
+    const pts = hexCornerString(tile, 0.965);
+
+    if (isFog) {
+      el(
+        "polygon",
+        {
+          points: pts,
+          fill: "url(#terra-fog)",
+          stroke: "rgba(216,238,248,0.48)",
+          "stroke-width": 0.032,
+        },
+        g
+      );
+      // Lightweight static mist ribbons (zero blur / zero animation)
+      el(
+        "path",
+        {
+          d: `M ${(tile.x - 0.42).toFixed(3)} ${(tile.y - 0.22).toFixed(3)} q .22 -.14 .44 0 q .20 .12 .38 -.04`,
+          fill: "none",
+          stroke: "rgba(255,255,255,0.26)",
+          "stroke-width": 0.075,
+          "stroke-linecap": "round",
+        },
+        g
+      );
+      el(
+        "path",
+        {
+          d: `M ${(tile.x - 0.36).toFixed(3)} ${(tile.y + 0.32).toFixed(3)} q .18 .12 .36 0 q .18 -.10 .36 .04`,
+          fill: "none",
+          stroke: "rgba(255,255,255,0.22)",
+          "stroke-width": 0.065,
+          "stroke-linecap": "round",
+        },
+        g
+      );
+      el(
+        "circle",
+        {
+          cx: tile.x.toFixed(4),
+          cy: tile.y.toFixed(4),
+          r: 0.27,
+          fill: "rgba(22, 46, 66, 0.52)",
+          stroke: "rgba(232, 246, 255, 0.72)",
+          "stroke-width": 0.03,
+        },
+        g
+      );
+      el(
+        "text",
+        {
+          x: tile.x.toFixed(4),
+          y: (tile.y + 0.105).toFixed(4),
+          "text-anchor": "middle",
+          class: "fog-badge-text",
+        },
+        g,
+        "?"
+      );
+      return;
+    }
+
+    if (tile.terrain === "gold") {
+      // Rich vector Gold River hex: warm lush banks + winding sparkling golden river
+      el(
+        "polygon",
+        {
+          points: pts,
+          fill: "url(#terra-gold)",
+          stroke: "rgba(255,240,175,0.72)",
+          "stroke-width": 0.032,
+        },
+        g
+      );
+      // Warm-green riverbank accents on opposite corners
+      el(
+        "path",
+        {
+          d: `M ${(tile.x - 0.78).toFixed(3)} ${(tile.y - 0.20).toFixed(3)} Q ${(tile.x - 0.25).toFixed(3)} ${(tile.y - 0.45).toFixed(3)} ${(tile.x + 0.15).toFixed(3)} ${(tile.y - 0.82).toFixed(3)} L ${(tile.x - 0.80).toFixed(3)} ${(tile.y - 0.44).toFixed(3)} Z`,
+          fill: "rgba(98, 148, 66, 0.58)",
+        },
+        g
+      );
+      el(
+        "path",
+        {
+          d: `M ${(tile.x + 0.78).toFixed(3)} ${(tile.y + 0.18).toFixed(3)} Q ${(tile.x + 0.28).toFixed(3)} ${(tile.y + 0.48).toFixed(3)} ${(tile.x - 0.18).toFixed(3)} ${(tile.y + 0.82).toFixed(3)} L ${(tile.x + 0.80).toFixed(3)} ${(tile.y + 0.44).toFixed(3)} Z`,
+          fill: "rgba(98, 148, 66, 0.58)",
+        },
+        g
+      );
+      // Winding river channel
+      el(
+        "path",
+        {
+          d: `M ${(tile.x - 0.58).toFixed(3)} ${(tile.y + 0.54).toFixed(3)} C ${(tile.x - 0.26).toFixed(3)} ${(tile.y + 0.12).toFixed(3)} ${(tile.x + 0.26).toFixed(3)} ${(tile.y - 0.12).toFixed(3)} ${(tile.x + 0.58).toFixed(3)} ${(tile.y - 0.54).toFixed(3)}`,
+          fill: "none",
+          stroke: "#fef3a6",
+          "stroke-width": 0.24,
+          "stroke-linecap": "round",
+          opacity: 0.78,
+        },
+        g
+      );
+      el(
+        "path",
+        {
+          d: `M ${(tile.x - 0.54).toFixed(3)} ${(tile.y + 0.50).toFixed(3)} C ${(tile.x - 0.24).toFixed(3)} ${(tile.y + 0.10).toFixed(3)} ${(tile.x + 0.24).toFixed(3)} ${(tile.y - 0.10).toFixed(3)} ${(tile.x + 0.54).toFixed(3)} ${(tile.y - 0.50).toFixed(3)}`,
+          fill: "none",
+          stroke: "#38a3d1",
+          "stroke-width": 0.11,
+          "stroke-linecap": "round",
+          opacity: 0.52,
+        },
+        g
+      );
+      el("polygon", { points: pts, class: "hex-shine", "data-hex": tile.id }, g);
+      return;
+    }
+
+    // Standard land terrain (forest / hills / pasture / fields / mountains / desert)
+    el("polygon", { points: pts, class: "hex-fallback", fill: `url(#terra-${tile.terrain})` }, g);
+    el(
+      "image",
+      {
+        href: `/assets/opt/tile-${tile.terrain}.webp`,
+        x: (tile.x - HEX_W / 2).toFixed(4),
+        y: (tile.y - 1).toFixed(4),
+        width: HEX_W.toFixed(4),
+        height: "2",
+        class: "hex-img",
+      },
+      g
+    );
+    el("polygon", { points: pts, class: "hex-shine", "data-hex": tile.id }, g);
   }
 
   _initBoard(boardData) {
     this.board = boardData;
     this.svg.innerHTML = "";
+    this.tileEls.clear();
     this.roadEls.clear();
+    this.shipEls.clear();
     this.buildingEls.clear();
     this.tokenEls.clear();
     this.lastRobberTile = null;
+    this.lastPirateTile = null;
+
+    this.isMultiIsland = boardData.tiles.some((t) => t.terrain === "sea" || t.terrain === "fog" || t.is_fog);
+    this.maxZoom = boardData.tiles.length > 25 ? 4.8 : 3.5;
 
     // Preload base white piece models
     getTintImage("/assets/opt/piece-settlement-white.webp");
@@ -343,12 +550,35 @@ export class BoardView {
 
     const xs = [...boardData.vertices.map((v) => v.x), ...boardData.ports.map((p) => p.x)];
     const ys = [...boardData.vertices.map((v) => v.y), ...boardData.ports.map((p) => p.y)];
-    const padX = 0.95;
-    const padY = 1.05;
-    const minX = Math.min(...xs) - padX;
-    const minY = Math.min(...ys) - padY;
-    const w = Math.max(...xs) - minX + padX;
-    const h = Math.max(...ys) - minY + padY;
+    const bnd = boardData.bounds;
+    const rawMinX = bnd ? bnd.min_x : Math.min(...xs);
+    const rawMaxX = bnd ? bnd.max_x : Math.max(...xs);
+    const rawMinY = bnd ? bnd.min_y : Math.min(...ys);
+    const rawMaxY = bnd ? bnd.max_y : Math.max(...ys);
+
+    const isDesktop = window.innerWidth >= 821;
+    let padLeft, padRight, padTop, padBottom;
+    if (!this.isMultiIsland && !bnd) {
+      padLeft = 0.95;
+      padRight = 0.95;
+      padTop = 1.05;
+      padBottom = 1.05;
+    } else if (isDesktop) {
+      padLeft = 1.1;
+      padRight = 0.7;
+      padTop = 1.15;
+      padBottom = 0.9;
+    } else {
+      padLeft = 0.65;
+      padRight = 0.65;
+      padTop = 0.8;
+      padBottom = 0.65;
+    }
+
+    const minX = rawMinX - padLeft;
+    const minY = rawMinY - padTop;
+    const w = rawMaxX - rawMinX + padLeft + padRight;
+    const h = rawMaxY - rawMinY + padTop + padBottom;
 
     this.baseVB = { x: minX, y: minY, w, h };
     this.vb = { ...this.baseVB };
@@ -358,95 +588,120 @@ export class BoardView {
     this.vpG = el("g", { id: "viewport" }, this.svg);
     this._applyVB();
 
+    // 13-layer persistent SVG hierarchy
     this.layers = {};
-    for (const name of ["ambient", "island", "hexes", "tokens", "harbors", "roads", "roadHubs", "buildings", "robber", "sky", "hotspots"]) {
+    for (const name of [
+      "ambient",
+      "islandShoal",
+      "islandSand",
+      "hexes",
+      "tokens",
+      "harbors",
+      "islandBadges",
+      "roads",
+      "ships",
+      "roadHubs",
+      "buildings",
+      "robber",
+      "hotspots",
+    ]) {
       this.layers[name] = el("g", { id: `layer-${name}` }, this.vpG);
     }
 
-    // 1. Organic irregular shoal & sandy coastline
-    const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
-    const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+    const cx = (rawMinX + rawMaxX) / 2;
+    const cy = (rawMinY + rawMaxY) / 2;
     const hexR = Math.max(...boardData.tiles.map((t) => Math.hypot(t.x - cx, t.y - cy))) + 1;
     this.isle = { cx, cy, hexR };
 
-    el(
-      "path",
-      {
-        d: blobPath(cx, cy, hexR + 0.62, 0.18, 1.3),
-        fill: "rgba(195,232,244,.30)",
-        stroke: "rgba(255,255,255,.45)",
-        "stroke-width": 0.035,
-        "stroke-dasharray": ".16 .12",
-      },
-      this.layers.island
-    );
-    el(
-      "path",
-      {
-        d: blobPath(cx, cy, hexR + 0.22, 0.1, 2.6),
-        fill: "url(#island-sand)",
-        stroke: "rgba(150,120,60,.36)",
-        "stroke-width": 0.028,
-      },
-      this.layers.island
-    );
-
-    // Coastal sea waves (static lightweight strokes — zero continuous 60fps SVG repaint)
-    for (let i = 0; i < 12; i++) {
-      const a = (Math.PI / 6) * i + 0.33;
-      const wr = hexR + 0.85 + (i % 3) * 0.2;
-      const wx = cx + Math.cos(a) * wr;
-      const wy = cy + Math.sin(a) * wr * 0.9;
+    // 1. Coastline: classic organic single-island blob vs. Seafarers multi-island rounded hex union
+    if (!this.isMultiIsland) {
       el(
         "path",
-        { d: `M ${(wx - 0.16).toFixed(3)} ${wy.toFixed(3)} q .08 -.09 .16 0 q .08 .09 .16 0`, class: "sea-wave" },
-        this.layers.island
-      );
-    }
-
-    // Far ocean wave accents (static to prevent mobile GPU/CPU overheating)
-    for (let i = 0; i < 10; i++) {
-      const wx = minX + w * ((i * 0.37 + 0.13) % 1);
-      const wy = minY + h * ((i * 0.53 + 0.07) % 1);
-      if (Math.hypot(wx - cx, (wy - cy) / 0.9) < hexR + 1.15) continue;
-      el(
-        "path",
-        { d: `M ${(wx - 0.28).toFixed(3)} ${wy.toFixed(3)} q .14 -.16 .28 0 q .14 .16 .28 0`, class: "sea-wave far" },
-        this.layers.ambient
-      );
-    }
-
-    // 3. Hand-drawn WebP hex tiles + fallback gradients + shine overlay + number tokens
-    for (const tile of boardData.tiles) {
-      const g = el("g", { class: "hexgroup" }, this.layers.hexes);
-      const pts = hexCornerString(tile, 0.965);
-      el("polygon", { points: pts, class: "hex-fallback", fill: `url(#terra-${tile.terrain})` }, g);
-      el(
-        "image",
         {
-          href: `/assets/opt/tile-${tile.terrain}.webp`,
-          x: (tile.x - HEX_W / 2).toFixed(4),
-          y: (tile.y - 1).toFixed(4),
-          width: HEX_W.toFixed(4),
-          height: "2",
-          class: "hex-img",
+          d: blobPath(cx, cy, hexR + 0.62, 0.18, 1.3),
+          fill: "rgba(195,232,244,.30)",
+          stroke: "rgba(255,255,255,.45)",
+          "stroke-width": 0.035,
+          "stroke-dasharray": ".16 .12",
         },
-        g
+        this.layers.islandShoal
       );
-      el("polygon", { points: pts, class: "hex-shine", "data-hex": tile.id }, g);
+      el(
+        "path",
+        {
+          d: blobPath(cx, cy, hexR + 0.22, 0.1, 2.6),
+          fill: "url(#island-sand)",
+          stroke: "rgba(150,120,60,.36)",
+          "stroke-width": 0.028,
+        },
+        this.layers.islandSand
+      );
 
-      if (tile.number !== null) {
+      for (let i = 0; i < 12; i++) {
+        const a = (Math.PI / 6) * i + 0.33;
+        const wr = hexR + 0.85 + (i % 3) * 0.2;
+        const wx = cx + Math.cos(a) * wr;
+        const wy = cy + Math.sin(a) * wr * 0.9;
+        el(
+          "path",
+          { d: `M ${(wx - 0.16).toFixed(3)} ${wy.toFixed(3)} q .08 -.09 .16 0 q .08 .09 .16 0`, class: "sea-wave" },
+          this.layers.islandShoal
+        );
+      }
+
+      for (let i = 0; i < 10; i++) {
+        const wx = minX + w * ((i * 0.37 + 0.13) % 1);
+        const wy = minY + h * ((i * 0.53 + 0.07) % 1);
+        if (Math.hypot(wx - cx, (wy - cy) / 0.9) < hexR + 1.15) continue;
+        el(
+          "path",
+          { d: `M ${(wx - 0.28).toFixed(3)} ${wy.toFixed(3)} q .14 -.16 .28 0 q .14 .16 .28 0`, class: "sea-wave far" },
+          this.layers.ambient
+        );
+      }
+    } else {
+      // Subtle static far-ocean waves in ambient layer
+      for (let i = 0; i < 12; i++) {
+        const wx = minX + w * ((i * 0.37 + 0.09) % 1);
+        const wy = minY + h * ((i * 0.53 + 0.11) % 1);
+        el(
+          "path",
+          { d: `M ${(wx - 0.26).toFixed(3)} ${wy.toFixed(3)} q .13 -.14 .26 0 q .13 .14 .26 0`, class: "sea-wave far" },
+          this.layers.ambient
+        );
+      }
+    }
+
+    // 2. Hex tiles + multi-island per-land coastline + number tokens
+    for (const tile of boardData.tiles) {
+      const isFog = Boolean(tile.is_fog || tile.terrain === "fog");
+      const isLand = tile.terrain !== "sea" && !isFog;
+      if (this.isMultiIsland && isLand) {
+        this._drawIslandCoastTile(tile);
+      }
+
+      const g = el("g", { class: "hexgroup", "data-tile-id": tile.id }, this.layers.hexes);
+      this._renderTileContent(g, tile);
+      this.tileEls.set(tile.id, {
+        g,
+        terrain: tile.terrain,
+        isFog,
+        number: tile.number,
+        hasCoast: this.isMultiIsland && isLand,
+      });
+
+      if (tile.number !== null && tile.number !== undefined) {
         this._drawNumberToken(tile);
       }
     }
 
-    // 4. Authentic tabletop Catan harbors: two short wooden plank jetties at coastal vertices + cove ship medallion + colored sail badge
+    // 3. Harbors
     for (const port of boardData.ports) {
       const [v1, v2] = port.vertex_ids.map((vid) => boardData.vertices[vid]);
+      if (!v1 || !v2) continue;
       const pStyle = PORT_STYLE[port.port_type] || PORT_STYLE["3:1"];
       const hg = el("g", { class: "harbor-group" }, this.layers.harbors);
 
-      // Outward unit normal from coastal edge midpoint toward water
       const mx = (v1.x + v2.x) / 2;
       const my = (v1.y + v2.y) / 2;
       let nx = port.x - mx;
@@ -456,32 +711,24 @@ export class BoardView {
       ny /= nlen;
       const angleDeg = (Math.atan2(ny, nx) * 180) / Math.PI;
 
-      // Two short chunky wooden plank jetties extending out from v1 and v2 into the bay (real Catan board style)
       for (const v of [v1, v2]) {
         const jg = el(
           "g",
           { transform: `translate(${v.x.toFixed(4)}, ${v.y.toFixed(4)}) rotate(${angleDeg.toFixed(1)})` },
           hg
         );
-        // Water foam shadow under jetty
         el("rect", { x: -0.02, y: -0.095, width: 0.30, height: 0.19, rx: 0.04, fill: "rgba(255,255,255,0.28)" }, jg);
-        // Main wooden pier body
         el("rect", { x: -0.01, y: -0.075, width: 0.27, height: 0.15, rx: 0.025, fill: "#b5844c", stroke: "#5c3918", "stroke-width": 0.022 }, jg);
-        // Wooden plank slat lines
         for (const px of [0.06, 0.13, 0.20]) {
           el("line", { x1: px, y1: -0.072, x2: px, y2: 0.072, stroke: "#6e461f", "stroke-width": 0.014 }, jg);
         }
-        // Subtle coastal vertex indicator dot
         el("circle", { cx: 0, cy: 0, r: 0.055, fill: "#fff9e6", stroke: pStyle.bg, "stroke-width": 0.022 }, jg);
       }
 
-      // Harbor cove position nestled neatly between the two jetties
       const hx = mx + nx * 0.56;
       const hy = my + ny * 0.56;
 
-      // Soft sea-foam ripple ring under harbor ship
       el("circle", { cx: hx, cy: hy, r: 0.36, fill: "rgba(255,255,255,0.16)", stroke: "rgba(255,255,255,0.38)", "stroke-width": 0.018, "stroke-dasharray": "0.09 0.06" }, hg);
-      // Warm emblem disc with terrain-colored trim
       el("circle", { cx: hx + 0.02, cy: hy + 0.03, r: 0.31, fill: "rgba(20, 32, 46, 0.32)" }, hg);
       el("circle", { cx: hx, cy: hy, r: 0.30, fill: "#fbf1d6", stroke: pStyle.bg, "stroke-width": 0.045 }, hg);
 
@@ -499,8 +746,7 @@ export class BoardView {
         hg
       );
 
-      // Crisp sail-style rate badge tucked cleanly on the outer side of the cove
-      const rateY = hy + (hy < cy ? -0.37 : 0.37);
+      const rateY = hy + (ny < 0 ? -0.37 : 0.37);
       const pillW = port.port_type === "3:1" ? 0.74 : 0.62;
       el(
         "rect",
@@ -541,8 +787,8 @@ export class BoardView {
       );
     }
 
-    // 5. Robber figurine (smooth CSS transform transition)
-    this.robberEl = el("g", { id: "robber-piece" }, this.layers.robber);
+    // 4. Robber figurine (hidden cleanly if robber_tile_id === null)
+    this.robberEl = el("g", { id: "robber-piece", style: "display:none;" }, this.layers.robber);
     el("ellipse", { cx: 0, cy: 0.17, rx: 0.16, ry: 0.065, fill: "rgba(0,0,0,0.34)" }, this.robberEl);
     el(
       "image",
@@ -557,7 +803,70 @@ export class BoardView {
       this.robberEl
     );
 
+    // 5. Seafarers Pirate Ship vector piece (pure SVG, hidden when pirate_tile_id === null)
+    this.pirateEl = el("g", { id: "pirate-piece", style: "display:none;" }, this.layers.robber);
+    el("ellipse", { cx: 0, cy: 0.21, rx: 0.30, ry: 0.095, fill: "rgba(0,0,0,0.36)" }, this.pirateEl);
+    // Dark wooden hull
+    el(
+      "path",
+      {
+        d: "M -0.32 0.08 L -0.22 0.21 L 0.22 0.21 L 0.33 0.06 L 0.18 0.09 L -0.18 0.09 Z",
+        fill: "#2c1d13",
+        stroke: "#f6e7c1",
+        "stroke-width": 0.028,
+        "stroke-linejoin": "round",
+      },
+      this.pirateEl
+    );
+    // Mast
+    el("line", { x1: 0, y1: 0.08, x2: 0, y2: -0.36, stroke: "#d9b98b", "stroke-width": 0.036, "stroke-linecap": "round" }, this.pirateEl);
+    // Black billowing sail
+    el(
+      "path",
+      {
+        d: "M -0.02 -0.32 Q 0.28 -0.16 0.22 0.04 L -0.22 0.04 Q -0.16 -0.16 -0.02 -0.32 Z",
+        fill: "#181d24",
+        stroke: "#e2e8f0",
+        "stroke-width": 0.025,
+        "stroke-linejoin": "round",
+      },
+      this.pirateEl
+    );
+    // Crisp white cross/emblem on sail
+    el("circle", { cx: 0.02, cy: -0.11, r: 0.055, fill: "#f8fafc" }, this.pirateEl);
+    el("line", { x1: -0.05, y1: -0.03, x2: 0.09, y2: 0.01, stroke: "#f8fafc", "stroke-width": 0.022, "stroke-linecap": "round" }, this.pirateEl);
+    el("line", { x1: 0.09, y1: -0.03, x2: -0.05, y2: 0.01, stroke: "#f8fafc", "stroke-width": 0.022, "stroke-linecap": "round" }, this.pirateEl);
+    // Red pennant at mast top
+    el("polygon", { points: "0,-0.36 0.16,-0.32 0,-0.28", fill: "#dc2626" }, this.pirateEl);
+
     this._playBoardIntro();
+  }
+
+  _updateRevealedTiles(boardData) {
+    if (!boardData || !boardData.tiles) return;
+    this.board = boardData;
+    for (const tile of boardData.tiles) {
+      const rec = this.tileEls.get(tile.id);
+      if (!rec) continue;
+      const isFog = Boolean(tile.is_fog || tile.terrain === "fog");
+      if (rec.isFog && !isFog) {
+        this._renderTileContent(rec.g, tile);
+        rec.g.classList.remove("tile-revealed-pop");
+        void rec.g.getBoundingClientRect();
+        rec.g.classList.add("tile-revealed-pop");
+        rec.terrain = tile.terrain;
+        rec.isFog = false;
+        rec.number = tile.number;
+
+        if (tile.number !== null && tile.number !== undefined && !this.tokenEls.has(tile.id)) {
+          this._drawNumberToken(tile);
+        }
+        if (this.isMultiIsland && tile.terrain !== "sea" && !rec.hasCoast) {
+          this._drawIslandCoastTile(tile);
+          rec.hasCoast = true;
+        }
+      }
+    }
   }
 
   _drawNumberToken(tile) {
@@ -595,7 +904,7 @@ export class BoardView {
 
   _playBoardIntro() {
     if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    if (!this.layers.island || !this.layers.hexes || !this.isle) return;
+    if (!this.layers.islandShoal || !this.layers.hexes || !this.isle) return;
 
     const anims = [];
     const timers = [];
@@ -607,19 +916,25 @@ export class BoardView {
     };
 
     run(
-      this.layers.island,
-      [{ opacity: 0, transform: "scale(.86)" }, { opacity: 1, transform: "scale(1)" }],
-      { duration: 480, easing: "cubic-bezier(.22,1,.36,1)" }
+      this.layers.islandShoal,
+      [{ opacity: 0, transform: "scale(.88)" }, { opacity: 1, transform: "scale(1)" }],
+      { duration: 420, easing: "cubic-bezier(.22,1,.36,1)" }
+    );
+    run(
+      this.layers.islandSand,
+      [{ opacity: 0, transform: "scale(.88)" }, { opacity: 1, transform: "scale(1)" }],
+      { duration: 420, easing: "cubic-bezier(.22,1,.36,1)" }
     );
 
-    const HEX_START = 180;
-    const RING_GAP = 160;
+    const HEX_START = 140;
+    const RING_GAP = this.isMultiIsland ? 95 : 160;
     let end = 0;
     this.board.tiles.forEach((tile, i) => {
       const g = this.layers.hexes.children[i];
+      if (!g) return;
       const ring = Math.round(Math.hypot(tile.x - this.isle.cx, tile.y - this.isle.cy) / HEX_W);
       const turn = (Math.atan2(tile.y - this.isle.cy, tile.x - this.isle.cx) / (2 * Math.PI) + 1) % 1;
-      const delay = HEX_START + ring * RING_GAP + turn * 140;
+      const delay = HEX_START + ring * RING_GAP + turn * (this.isMultiIsland ? 90 : 140);
       run(
         g,
         [
@@ -627,7 +942,7 @@ export class BoardView {
           { opacity: 1, transform: "translateY(0.03px) scale(1.03)", offset: 0.68 },
           { opacity: 1, transform: "none" },
         ],
-        { duration: 380, delay, easing: "cubic-bezier(.3,.7,.4,1)" }
+        { duration: 340, delay, easing: "cubic-bezier(.3,.7,.4,1)" }
       );
       const token = this.tokenEls.get(tile.id);
       if (token) {
@@ -638,17 +953,17 @@ export class BoardView {
             { opacity: 1, transform: "scale(1.15)", offset: 0.62 },
             { opacity: 1, transform: "scale(1)" },
           ],
-          { duration: 300, delay: delay + 210, easing: "ease-out" }
+          { duration: 280, delay: delay + 180, easing: "ease-out" }
         );
       }
-      end = Math.max(end, delay + 520);
+      end = Math.max(end, delay + 460);
     });
 
     [...this.layers.harbors.children].forEach((hg, i) => {
       run(
         hg,
         [{ opacity: 0, transform: "scale(.45)" }, { opacity: 1, transform: "scale(1)" }],
-        { duration: 280, delay: Math.max(0, end - 220) + i * 35, easing: "cubic-bezier(.34,1.56,.64,1)" }
+        { duration: 260, delay: Math.max(0, end - 200) + i * 30, easing: "cubic-bezier(.34,1.56,.64,1)" }
       );
     });
 
@@ -661,7 +976,7 @@ export class BoardView {
       }
       this.introHandle = null;
     };
-    timers.push(setTimeout(finish, end + 380));
+    timers.push(setTimeout(finish, end + 340));
     this.introHandle = { finish };
   }
 
@@ -698,15 +1013,70 @@ export class BoardView {
     return url;
   }
 
-  // ---------- Incremental Piece & Robber Updates ----------
+  _renderIslandBadges(game, viewerId) {
+    const layer = this.layers.islandBadges;
+    if (!layer) return;
+    while (layer.firstChild) layer.removeChild(layer.firstChild);
+    if (!this.isMultiIsland) return;
+
+    const groups = new Map();
+    for (const tile of game.board.tiles) {
+      if (tile.island_id !== null && tile.island_id !== undefined && tile.island_id >= 1 && tile.terrain !== "sea" && !tile.is_fog) {
+        if (!groups.has(tile.island_id)) groups.set(tile.island_id, []);
+        groups.get(tile.island_id).push(tile);
+      }
+    }
+    if (!groups.size) return;
+
+    const me = game.players.find((p) => p.player_id === viewerId);
+    const earnedSet = new Set(me?.island_bonus_ids || []);
+
+    for (const [islandId, tiles] of groups.entries()) {
+      const cx = tiles.reduce((s, t) => s + t.x, 0) / tiles.length;
+      const cy = tiles.reduce((s, t) => s + t.y, 0) / tiles.length;
+      // Nudge slightly up so it doesn't sit directly on top of a single-tile island's number token
+      const by = tiles.length === 1 ? cy - 0.56 : cy - 0.44;
+      const claimed = earnedSet.has(islandId);
+      const bg = el("g", { class: `island-badge ${claimed ? "claimed" : ""}` }, layer);
+      el(
+        "rect",
+        {
+          x: (cx - 0.36).toFixed(4),
+          y: (by - 0.13).toFixed(4),
+          width: "0.72",
+          height: "0.25",
+          rx: "0.10",
+          fill: claimed ? "rgba(71, 85, 105, 0.82)" : "rgba(217, 119, 6, 0.92)",
+          stroke: claimed ? "#cbd5e1" : "#fef08a",
+          "stroke-width": "0.025",
+        },
+        bg
+      );
+      el(
+        "text",
+        {
+          x: cx.toFixed(4),
+          y: (by + 0.055).toFixed(4),
+          "text-anchor": "middle",
+          "font-size": "0.14",
+          "font-weight": "900",
+          fill: claimed ? "#e2e8f0" : "#ffffff",
+        },
+        bg,
+        claimed ? "✓ +2 VP" : "+2 VP"
+      );
+    }
+  }
+
+  // ---------- Incremental Piece, Ship, Robber & Pirate Updates ----------
   _updatePieces(game) {
-    const { board, buildings, roads, robber_tile_id, players } = game;
+    const { board, buildings, roads, ships = {}, robber_tile_id, pirate_tile_id, players } = game;
     const colorByPlayer = {};
     for (const p of players) {
       colorByPlayer[p.player_id] = PLAYER_COLORS[p.color] || "#d94136";
     }
 
-    // Roads: remove deleted, add new with pop animation
+    // 1. Roads: remove deleted, add new with pop animation
     for (const [eid, rec] of [...this.roadEls]) {
       if (roads[eid] === undefined) {
         rec.el.remove();
@@ -729,7 +1099,88 @@ export class BoardView {
       this.roadEls.set(eid, { el: g });
     }
 
-    // Clean white junction hub circles wherever 2+ roads meet at an unbuilt vertex
+    // 2. Ships: pure SVG vector sailboats rotated along edge midpoint & angle
+    for (const [eid, rec] of [...this.shipEls]) {
+      if (ships[eid] !== rec.owner) {
+        rec.el.remove();
+        this.shipEls.delete(eid);
+      }
+    }
+    for (const [eid, owner] of Object.entries(ships)) {
+      if (this.shipEls.has(eid)) continue;
+      const edge = board.edges[Number(eid)];
+      if (!edge) continue;
+      const v1 = board.vertices[edge.vertex_ids[0]];
+      const v2 = board.vertices[edge.vertex_ids[1]];
+      const mx = (v1.x + v2.x) / 2;
+      const my = (v1.y + v2.y) / 2;
+      let deg = (Math.atan2(v2.y - v1.y, v2.x - v1.x) * 180) / Math.PI;
+      if (deg > 90) deg -= 180;
+      if (deg < -90) deg += 180;
+      const color = colorByPlayer[owner] || "#333";
+
+      const g = el(
+        "g",
+        {
+          class: "ship-piece road-pop",
+          transform: `translate(${mx.toFixed(4)}, ${my.toFixed(4)}) rotate(${deg.toFixed(1)})`,
+        },
+        this.layers.ships
+      );
+      // Subtle sea wake line along edge
+      el(
+        "line",
+        {
+          x1: -0.34,
+          y1: 0.04,
+          x2: 0.34,
+          y2: 0.04,
+          stroke: "rgba(255,255,255,0.42)",
+          "stroke-width": 0.04,
+          "stroke-linecap": "round",
+        },
+        g
+      );
+      // Boat hull
+      el(
+        "path",
+        {
+          d: "M -0.27 -0.01 L -0.18 0.10 L 0.18 0.10 L 0.27 -0.01 Z",
+          fill: color,
+          stroke: "#fffdf7",
+          "stroke-width": 0.032,
+          "stroke-linejoin": "round",
+        },
+        g
+      );
+      // Triangular sail
+      el(
+        "path",
+        {
+          d: "M -0.02 -0.02 L -0.02 -0.27 L 0.19 -0.05 Z",
+          fill: "#fffdf7",
+          stroke: color,
+          "stroke-width": 0.025,
+          "stroke-linejoin": "round",
+        },
+        g
+      );
+      // Secondary jib sail
+      el(
+        "path",
+        {
+          d: "M -0.05 -0.02 L -0.05 -0.21 L -0.19 -0.04 Z",
+          fill: color,
+          stroke: "#fffdf7",
+          "stroke-width": 0.02,
+          "stroke-linejoin": "round",
+        },
+        g
+      );
+      this.shipEls.set(eid, { el: g, owner });
+    }
+
+    // 3. Clean white junction hub circles ONLY where 2+ ROADS meet at an unbuilt vertex (never for ships)
     if (this.layers.roadHubs) {
       while (this.layers.roadHubs.firstChild) this.layers.roadHubs.removeChild(this.layers.roadHubs.firstChild);
       const roadCountByVertex = new Map();
@@ -759,7 +1210,7 @@ export class BoardView {
       }
     }
 
-    // Buildings: settlement / city tinted white WebP with instant SVG fallback
+    // 4. Buildings: settlement / city tinted white WebP with instant SVG fallback
     for (const [vid, rec] of [...this.buildingEls]) {
       if (!buildings[vid]) {
         rec.el.remove();
@@ -802,14 +1253,39 @@ export class BoardView {
       this.buildingEls.set(vid, { el: g, type: b.type, player: b.player_id, pending });
     }
 
-    // Robber smooth positioning (offset slightly when tile has a number token so number stays readable)
-    if (this.robberEl && robber_tile_id !== this.lastRobberTile) {
-      const rtile = board.tiles[robber_tile_id];
-      if (rtile) {
-        const ox = rtile.number !== null ? 0.36 : 0;
-        const oy = rtile.number !== null ? -0.14 : 0;
-        this.robberEl.style.transform = `translate(${(rtile.x + ox).toFixed(4)}px, ${(rtile.y + oy).toFixed(4)}px)`;
-        this.lastRobberTile = robber_tile_id;
+    // 5. Robber smooth positioning (hide cleanly when robber_tile_id === null)
+    if (this.robberEl) {
+      if (robber_tile_id === null || robber_tile_id === undefined) {
+        this.robberEl.style.display = "none";
+        this.lastRobberTile = null;
+      } else {
+        this.robberEl.style.display = "";
+        if (robber_tile_id !== this.lastRobberTile) {
+          const rtile = board.tiles[robber_tile_id];
+          if (rtile) {
+            const ox = rtile.number !== null ? 0.36 : 0;
+            const oy = rtile.number !== null ? -0.14 : 0;
+            this.robberEl.style.transform = `translate(${(rtile.x + ox).toFixed(4)}px, ${(rtile.y + oy).toFixed(4)}px)`;
+            this.lastRobberTile = robber_tile_id;
+          }
+        }
+      }
+    }
+
+    // 6. Pirate Ship smooth positioning (hide cleanly when pirate_tile_id === null)
+    if (this.pirateEl) {
+      if (pirate_tile_id === null || pirate_tile_id === undefined) {
+        this.pirateEl.style.display = "none";
+        this.lastPirateTile = null;
+      } else {
+        this.pirateEl.style.display = "";
+        if (pirate_tile_id !== this.lastPirateTile) {
+          const ptile = board.tiles[pirate_tile_id];
+          if (ptile) {
+            this.pirateEl.style.transform = `translate(${ptile.x.toFixed(4)}px, ${ptile.y.toFixed(4)}px)`;
+            this.lastPirateTile = pirate_tile_id;
+          }
+        }
       }
     }
   }
@@ -863,19 +1339,23 @@ export class BoardView {
           },
           g
         );
-        el("circle", { r: 0.32, fill: "transparent" }, g);
+        el("circle", { r: 0.36, fill: "transparent" }, g);
         g.addEventListener("click", (ev) => {
           ev.stopPropagation();
           this.callbacks.onSelectVertex(vid);
         });
       }
     } else if (activeTargets.type === "edge") {
+      const style = activeTargets.style || "road";
+      const isMoveSource = style === "move_ship_source";
+      const isShip = style === "ship";
       for (const eid of activeTargets.ids) {
         const edge = board.edges[eid];
         if (!edge) continue;
         const v1 = board.vertices[edge.vertex_ids[0]];
         const v2 = board.vertices[edge.vertex_ids[1]];
         const isPicked = pendingConfirm && pendingConfirm.targetId === eid;
+        const baseColor = isMoveSource ? "#38bdf8" : (isShip ? "#7dd3fc" : "#ffe066");
         const g = el("g", { class: "legal-target" }, layer);
         el(
           "line",
@@ -884,8 +1364,8 @@ export class BoardView {
             y1: v1.y,
             x2: v2.x,
             y2: v2.y,
-            stroke: isPicked ? "#0f6b5e" : "#ffe066",
-            "stroke-width": isPicked ? 0.17 : 0.13,
+            stroke: isPicked ? "#0f6b5e" : baseColor,
+            "stroke-width": isPicked ? 0.18 : (isMoveSource ? 0.17 : 0.135),
             "stroke-linecap": "round",
             class: "legal-pulse",
           },
@@ -899,7 +1379,7 @@ export class BoardView {
             x2: v2.x,
             y2: v2.y,
             stroke: "transparent",
-            "stroke-width": 0.34,
+            "stroke-width": 0.38,
             "stroke-linecap": "round",
           },
           g
@@ -910,40 +1390,46 @@ export class BoardView {
         });
       }
     } else if (activeTargets.type === "tile") {
-      for (const tid of activeTargets.ids) {
+      const robberIds = activeTargets.robberIds || activeTargets.ids || [];
+      const pirateIds = activeTargets.pirateIds || [];
+      const hasPirate = pirateIds.length > 0;
+
+      const drawTileTarget = (tid, isPirate) => {
         const tile = board.tiles[tid];
-        if (!tile) continue;
+        if (!tile) return;
         const isPicked = pendingConfirm && pendingConfirm.targetId === tid;
-        const g = el("g", { class: `legal-target robber-tile-target ${isPicked ? "picked" : ""}` }, layer);
-        // Translucent hex ring ONLY — never cover the center number token so players can read 6/8/etc.
+        const cls = isPirate ? "pirate-tile-target" : "robber-tile-target";
+        const g = el("g", { class: `legal-target ${cls} ${isPicked ? "picked" : ""}` }, layer);
         el(
           "polygon",
           {
             points: hexCornerString(tile, 0.93),
-            fill: isPicked ? "rgba(15, 110, 98, 0.30)" : "rgba(210, 42, 34, 0.13)",
-            stroke: isPicked ? "#4ce0c5" : "#ff6b5e",
+            fill: isPicked
+              ? "rgba(15, 110, 98, 0.30)"
+              : (isPirate ? "rgba(56, 189, 248, 0.16)" : "rgba(210, 42, 34, 0.13)"),
+            stroke: isPicked ? "#4ce0c5" : (isPirate ? "#38bdf8" : "#ff6b5e"),
             "stroke-width": isPicked ? 0.09 : 0.065,
             "stroke-dasharray": isPicked ? "none" : "0.18 0.09",
             class: "robber-hex-ring",
           },
           g
         );
-        // Small non-obstructive pill tucked near bottom of hex (below the number token)
-        const by = tile.y + 0.54;
+        const by = tile.y + (isPirate ? 0.06 : 0.54);
         el(
           "rect",
           {
-            x: (tile.x - 0.31).toFixed(4),
+            x: (tile.x - 0.34).toFixed(4),
             y: (by - 0.12).toFixed(4),
-            width: "0.62",
+            width: "0.68",
             height: "0.24",
             rx: "0.09",
-            fill: isPicked ? "#0f6b5e" : "rgba(180, 34, 26, 0.88)",
+            fill: isPicked ? "#0f6b5e" : (isPirate ? "rgba(14, 116, 144, 0.92)" : "rgba(180, 34, 26, 0.88)"),
             stroke: "#fff6df",
             "stroke-width": "0.024",
           },
           g
         );
+        const defaultLabel = isPirate ? "放海盗" : (hasPirate ? "放强盗" : "移至此");
         el(
           "text",
           {
@@ -955,27 +1441,33 @@ export class BoardView {
             fill: "#ffffff",
           },
           g,
-          isPicked ? "已选中" : "移至此"
+          isPicked ? "已选中" : defaultLabel
         );
         g.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          this.callbacks.onSelectTile(tid);
+          this.callbacks.onSelectTile(tid, isPirate ? "pirate" : "robber");
         });
-      }
+      };
+
+      for (const tid of robberIds) drawTileTarget(tid, false);
+      for (const tid of pirateIds) drawTileTarget(tid, true);
     }
   }
 
-  render(game, uiState) {
+  render(game, uiState, gameSeq = 0) {
     if (!game || !game.board) return;
     this.lastGame = game;
 
-    const sig = game.board.tiles.map((t) => `${t.terrain}:${t.number}`).join("|");
+    const sig = `${gameSeq || 0}|${game.board.tiles.length}`;
     if (sig !== this.boardSig) {
       this.boardSig = sig;
       this._initBoard(game.board);
+    } else {
+      this._updateRevealedTiles(game.board);
     }
 
     this._updatePieces(game);
+    this._renderIslandBadges(game, uiState?.viewerId);
     this._renderHotspots(game, uiState);
   }
 }

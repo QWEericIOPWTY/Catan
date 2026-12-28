@@ -19,10 +19,14 @@ def _legal_actions_for_viewer(game: CatanGame, viewer_id: str) -> Dict[str, Any]
     out: Dict[str, Any] = {
         "is_active": is_active,
         "must_discard_count": game.pending_discards.get(viewer_id, 0) if game.phase == Phase.DISCARD else 0,
+        "must_pick_gold_count": game.pending_gold_picks.get(viewer_id, 0) if game.phase == Phase.GOLD_PICK else 0,
         "settlement_vertices": [],
         "road_edges": [],
+        "ship_edges": [],
+        "movable_ship_edges": {},
         "city_vertices": [],
         "robber_tiles": [],
+        "pirate_tiles": [],
         "steal_targets": [],
         "can_roll": False,
         "can_buy_dev_card": False,
@@ -39,20 +43,32 @@ def _legal_actions_for_viewer(game: CatanGame, viewer_id: str) -> Dict[str, Any]
         out["road_edges"] = game.legal_road_edges(
             viewer_id, must_connect_vertex=game.setup_last_settlement_vertex
         )
+        if game.config.is_seafarers:
+            out["ship_edges"] = game.legal_ship_edges(
+                viewer_id, must_connect_vertex=game.setup_last_settlement_vertex
+            )
     elif game.phase == Phase.PRE_ROLL:
         out["can_roll"] = True
         if not game.dev_card_played_this_turn:
             out["playable_dev_cards"] = _playable_dev_cards(game, viewer_id)
     elif game.phase == Phase.ROBBER_MOVE:
         out["robber_tiles"] = game.legal_robber_tiles(viewer_id)
+        if game.config.is_seafarers:
+            out["pirate_tiles"] = game.legal_pirate_tiles(viewer_id)
     elif game.phase == Phase.ROBBER_STEAL:
-        out["steal_targets"] = game.legal_steal_targets(viewer_id, game.robber_tile_id)
+        out["steal_targets"] = game.legal_steal_targets(viewer_id)
     elif game.phase == Phase.ROAD_BUILDING:
         out["road_edges"] = game.legal_road_edges(viewer_id)
+        if game.config.is_seafarers:
+            out["ship_edges"] = game.legal_ship_edges(viewer_id)
     elif game.phase == Phase.MAIN:
         out["can_end_turn"] = True
         if game._can_afford(p, BUILD_COSTS["road"]):
             out["road_edges"] = game.legal_road_edges(viewer_id)
+        if game.config.is_seafarers:
+            if game._can_afford(p, BUILD_COSTS["ship"]):
+                out["ship_edges"] = game.legal_ship_edges(viewer_id)
+            out["movable_ship_edges"] = game.legal_movable_ships(viewer_id)
         if game._can_afford(p, BUILD_COSTS["settlement"]):
             out["settlement_vertices"] = game.legal_settlement_vertices(viewer_id, setup=False)
         if game._can_afford(p, BUILD_COSTS["city"]):
@@ -71,8 +87,15 @@ def _playable_dev_cards(game: CatanGame, player_id: str) -> List[str]:
     for card in p.dev_cards:
         if card == "victory_point" or card in seen:
             continue
-        if card == "road_building" and (p.roads_left <= 0 or not game.legal_road_edges(player_id)):
-            continue
+        if card == "road_building":
+            can_road = p.roads_left > 0 and bool(game.legal_road_edges(player_id))
+            can_ship = (
+                game.config.is_seafarers
+                and p.ships_left > 0
+                and bool(game.legal_ship_edges(player_id))
+            )
+            if not (can_road or can_ship):
+                continue
         if card == "year_of_plenty" and not game.config.infinite_bank and sum(game.bank.values()) == 0:
             continue
         seen.add(card)
@@ -86,7 +109,7 @@ def project_game_state(
     now: Optional[float] = None,
     include_board: bool = True,
 ) -> Dict[str, Any]:
-    """Build a viewer-scoped JSON snapshot hiding opponents' private hands and dev cards."""
+    """Build a viewer-scoped JSON snapshot hiding opponents' private hands, dev cards, and fog decks."""
     now_ts = time.time() if now is None else now
     is_over = game.phase == Phase.GAME_OVER
 
@@ -103,12 +126,14 @@ def project_game_state(
             "longest_road_length": p.longest_road_length,
             "public_vp": game.public_vp(pid),
             "roads_left": p.roads_left,
+            "ships_left": p.ships_left,
             "settlements_left": p.settlements_left,
             "cities_left": p.cities_left,
+            "island_bonus_ids": sorted(p.island_bonus_ids),
+            "bonus_vp": p.bonus_vp,
             "trade_muted_this_turn": p.trade_muted_this_turn,
             "ports": sorted(game.player_ports(pid)),
         }
-        # Private fields strictly restricted to the owning player
         if pid == viewer_id:
             pdata["resources"] = dict(p.resources)
             pdata["dev_cards"] = list(p.dev_cards)
@@ -117,7 +142,6 @@ def project_game_state(
             pdata["total_vp"] = game.total_vp(pid)
             pdata["bank_rates"] = {r: game.best_bank_rate(pid, r) for r in RESOURCES}
         elif is_over:
-            # Reveal hidden VP breakdown at end of game
             pdata["hidden_vp_cards"] = p.hidden_vp_cards
             pdata["total_vp"] = game.total_vp(pid)
         players_out.append(pdata)
@@ -148,9 +172,12 @@ def project_game_state(
         "current_player_id": game.current_player_id,
         "last_roll": list(game.last_roll) if game.last_roll else None,
         "robber_tile_id": game.robber_tile_id,
+        "pirate_tile_id": game.pirate_tile_id,
+        "active_raider": game.active_raider,
         "winner_id": game.winner_id,
         "config": {
             "mode": game.config.mode,
+            "is_seafarers": game.config.is_seafarers,
             "victory_points": game.config.victory_points,
             "board_type": game.config.board_type,
             "balanced_dice": game.config.balanced_dice,
@@ -165,6 +192,7 @@ def project_game_state(
             for vid, (owner, btype) in game.buildings.items()
         },
         "roads": {str(eid): owner for eid, owner in game.roads.items()},
+        "ships": {str(eid): owner for eid, owner in game.ships.items()},
         "bank": dict(game.bank),
         "dev_deck_remaining": len(game.dev_deck),
         "longest_road": {
@@ -176,6 +204,7 @@ def project_game_state(
             "size": game.largest_army_size,
         },
         "pending_discards": dict(game.pending_discards),
+        "pending_gold_picks": dict(game.pending_gold_picks),
         "road_building_remaining": game.road_building_remaining,
         "offers_created_this_turn": game.offers_created_this_turn,
         "dev_card_played_this_turn": game.dev_card_played_this_turn,

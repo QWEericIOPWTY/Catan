@@ -11,6 +11,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from .ai import run_ai_step
+from .board import RESOURCES
 from .projection import project_game_state
 from .rules import CatanGame, DEFAULT_PLAYER_COLORS, GameConfig, GameError, Phase
 
@@ -554,17 +555,27 @@ class Room:
                 g.place_setup_settlement(player_id, int(payload["vertex_id"]))
             elif action == "place_setup_road":
                 g.place_setup_road(player_id, int(payload["edge_id"]))
+            elif action == "place_setup_ship":
+                g.place_setup_ship(player_id, int(payload["edge_id"]))
             elif action == "roll_dice":
                 forced = payload.get("forced_dice")
                 g.roll_dice(player_id, forced_dice=tuple(forced) if forced else None)
             elif action == "discard_resources":
                 g.discard_resources(player_id, dict(payload["cards"]))
+            elif action == "pick_gold_resources":
+                g.pick_gold_resources(player_id, dict(payload["cards"]))
             elif action == "move_robber":
                 g.move_robber(player_id, int(payload["tile_id"]))
+            elif action == "move_pirate":
+                g.move_pirate(player_id, int(payload["tile_id"]))
             elif action == "steal_resource":
                 g.steal_resource(player_id, str(payload["target_id"]))
             elif action == "build_road":
                 g.build_road(player_id, int(payload["edge_id"]))
+            elif action == "build_ship":
+                g.build_ship(player_id, int(payload["edge_id"]))
+            elif action == "move_ship":
+                g.move_ship(player_id, int(payload["from_edge_id"]), int(payload["to_edge_id"]))
             elif action == "build_settlement":
                 g.build_settlement(player_id, int(payload["vertex_id"]))
             elif action == "upgrade_city":
@@ -580,6 +591,8 @@ class Room:
                 )
             elif action == "place_road_building_road":
                 g.place_road_building_road(player_id, int(payload["edge_id"]))
+            elif action == "place_road_building_ship":
+                g.place_road_building_ship(player_id, int(payload["edge_id"]))
             elif action == "bank_trade":
                 g.bank_trade(player_id, str(payload["give_resource"]), str(payload["receive_resource"]))
             elif action == "propose_trade":
@@ -650,6 +663,8 @@ class Room:
             )
             acted = False
             for dpid in list(g.pending_discards.keys()):
+                if dpid not in g.pending_discards:
+                    continue
                 seat = self._find_seat_by_id(dpid)
                 if (seat and seat.autopilot) or timed_out:
                     need = g.pending_discards[dpid]
@@ -663,6 +678,38 @@ class Room:
                         bundle[r] = bundle.get(r, 0) + 1
                     g.discard_resources(dpid, bundle)
                     acted = True
+            return acted
+
+        # Case 1b: Parallel gold-river pick phase — distribute evenly across available bank stock
+        if g.phase == Phase.GOLD_PICK:
+            timed_out = (
+                self.turn_timeout_sec is not None
+                and (now_ts - self.turn_started_at) >= self.turn_timeout_sec
+            )
+            acted = False
+            for gpid in list(g.pending_gold_picks.keys()):
+                if gpid not in g.pending_gold_picks:
+                    continue
+                seat = self._find_seat_by_id(gpid)
+                if (seat and seat.autopilot) or timed_out:
+                    need = g.pending_gold_picks[gpid]
+                    rem_bank = dict(g.bank)
+                    bundle: Dict[str, int] = {}
+                    picked = 0
+                    while picked < need:
+                        avail = [r for r in RESOURCES if g.config.infinite_bank or rem_bank.get(r, 0) > 0]
+                        if not avail:
+                            break
+                        avail.sort(key=lambda r: (bundle.get(r, 0), -rem_bank.get(r, 0)))
+                        r = avail[0]
+                        bundle[r] = bundle.get(r, 0) + 1
+                        if not g.config.infinite_bank:
+                            rem_bank[r] -= 1
+                        picked += 1
+                    g.pick_gold_resources(gpid, bundle)
+                    acted = True
+            if g.phase == Phase.GAME_OVER:
+                self.status = "finished"
             return acted
 
         # Case 2: Active player is on autopilot OR turn timer expired
@@ -680,22 +727,49 @@ class Room:
             v = g.rng.choice(g.legal_settlement_vertices(active_id, setup=True))
             g.place_setup_settlement(active_id, v)
         elif g.phase in (Phase.SETUP_ROUND_1_ROAD, Phase.SETUP_ROUND_2_ROAD):
-            e = g.rng.choice(g.legal_road_edges(active_id, must_connect_vertex=g.setup_last_settlement_vertex))
-            g.place_setup_road(active_id, e)
+            edges = g.legal_road_edges(active_id, must_connect_vertex=g.setup_last_settlement_vertex)
+            if edges:
+                g.place_setup_road(active_id, g.rng.choice(edges))
+            elif g.config.is_seafarers:
+                ship_edges = g.legal_ship_edges(active_id, must_connect_vertex=g.setup_last_settlement_vertex)
+                if ship_edges:
+                    g.place_setup_ship(active_id, g.rng.choice(ship_edges))
+                else:
+                    return False
+            else:
+                return False
         elif g.phase == Phase.PRE_ROLL:
             g.roll_dice(active_id)
         elif g.phase == Phase.ROBBER_MOVE:
             tiles = g.legal_robber_tiles(active_id)
             if tiles:
                 g.move_robber(active_id, g.rng.choice(tiles))
+            elif g.config.is_seafarers:
+                ptiles = g.legal_pirate_tiles(active_id)
+                if ptiles:
+                    g.move_pirate(active_id, g.rng.choice(ptiles))
+                else:
+                    return False
+            else:
+                return False
         elif g.phase == Phase.ROBBER_STEAL:
-            targets = g.legal_steal_targets(active_id, g.robber_tile_id)
+            targets = g.legal_steal_targets(active_id)
             if targets:
                 g.steal_resource(active_id, g.rng.choice(targets))
+            else:
+                return False
         elif g.phase == Phase.ROAD_BUILDING:
             edges = g.legal_road_edges(active_id)
             if edges:
                 g.place_road_building_road(active_id, g.rng.choice(edges))
+            elif g.config.is_seafarers:
+                ship_edges = g.legal_ship_edges(active_id)
+                if ship_edges:
+                    g.place_road_building_ship(active_id, g.rng.choice(ship_edges))
+                else:
+                    return False
+            else:
+                return False
         elif g.phase == Phase.MAIN:
             # Minimal non-destructive autopilot: never spends player's resources or trades; just ends turn
             g.end_turn(active_id)
@@ -776,6 +850,10 @@ class Room:
                         "played_dev_card",
                         "robber_moved",
                         "robber_stole",
+                        "pirate_moved",
+                        "pirate_stole",
+                        "fog_revealed",
+                        "island_bonus_earned",
                         "longest_road_changed",
                         "largest_army_changed",
                     }:

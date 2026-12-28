@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>CATAN 线上联机版</title>
-  <link rel="stylesheet" href="/styles.css?v=20261228b" />
+  <link rel="stylesheet" href="/styles.css?v=20261228c" />
 </head>
 <body>
   <!-- ==================== LOBBY SCREEN ==================== -->
@@ -38,6 +38,8 @@
             <select id="cfg-mode">
               <option value="standard">标准局（3–4人 · 10分）</option>
               <option value="1v1_fast">1v1 极速局（2人 · 15分）</option>
+              <option value="seafarers_shores">航海家：新海岸（2–4人 · 14分）</option>
+              <option value="seafarers_fog">航海家：迷雾岛（2–4人 · 12分）</option>
             </select>
           </label>
           <label class="field-label">获胜目标分
@@ -45,6 +47,7 @@
               <option value="8">8 分（极速）</option>
               <option value="10" selected>10 分（标准）</option>
               <option value="12">12 分（长局）</option>
+              <option value="14">14 分（航海家推荐）</option>
               <option value="15">15 分（1v1推荐）</option>
             </select>
           </label>
@@ -290,10 +293,15 @@
       <!-- Board Peek Floating Return Button -->
       <button id="btn-resume-modal" class="btn btn-gold resume-modal-btn hidden">返回操作弹窗</button>
 
-      <!-- Fig 5 Action Confirm Bar ("Upgrade to a City? [✕] [✓]") -->
+      <!-- Fig 5 Action Confirm Bar ("Upgrade to a City? [✕] [✓]") + Seafarers Coastal Toggle -->
       <div id="confirm-bar" class="confirm-bar parchment-card hidden">
+        <div id="confirm-coastal-toggle" class="coastal-toggle hidden" role="group" aria-label="海岸边放置类型">
+          <button id="btn-coastal-road" class="coastal-pill active" type="button">放道路</button>
+          <button id="btn-coastal-ship" class="coastal-pill" type="button">放船只</button>
+        </div>
         <div id="confirm-text" class="confirm-text">确认操作？</div>
         <div class="confirm-btns">
+          <button id="btn-confirm-alt" class="btn btn-gold btn-sm hidden" type="button">重选源船</button>
           <button id="btn-confirm-no" class="hex-btn hex-red" title="取消">✕</button>
           <button id="btn-confirm-yes" class="hex-btn hex-teal" title="确认">✓</button>
         </div>
@@ -307,11 +315,21 @@
 
       <!-- Primary Action Buttons + Build Cost Slots -->
       <div class="actions-bar">
-        <div class="build-slots">
+        <div id="build-slots" class="build-slots">
           <button id="btn-mode-road" class="build-slot" data-mode="road">
             <span class="slot-title">道路</span>
             <span id="left-roads" class="slot-badge">15</span>
             <span class="slot-cost" id="cost-road"></span>
+          </button>
+          <button id="btn-mode-ship" class="build-slot hidden" data-mode="ship">
+            <span class="slot-title">造船</span>
+            <span id="left-ships" class="slot-badge">15</span>
+            <span class="slot-cost" id="cost-ship"></span>
+          </button>
+          <button id="btn-mode-move-ship" class="build-slot hidden" data-mode="move_ship">
+            <span class="slot-title">移船</span>
+            <span id="left-move-ship" class="slot-badge">1</span>
+            <span class="slot-cost" id="cost-move-ship"></span>
           </button>
           <button id="btn-mode-settlement" class="build-slot" data-mode="settlement">
             <span class="slot-title">村庄</span>
@@ -356,6 +374,6 @@
     <div id="dev-popup-card" class="dev-popup-card"></div>
   </div>
 
-  <script type="module" src="/js/app.js?v=20261228b"></script>
+  <script type="module" src="/js/app.js?v=20261228c"></script>
 </body>
 </html>

@@ -1,6 +1,7 @@
 /**
  * Modals for Trade (Fig 3 style), Parallel Discard (with Board Peek),
- * Development Cards, Robber Steal target selection, and Final Scores (Fig 6).
+ * Gold River Resource Pick, Development Cards, Robber/Pirate Steal target selection,
+ * and Final Scores (Fig 6, with Seafarers outer-island bonus VP column).
  */
 
 import { DEV_CARD_IMG, HUD_SVG } from "./icons.js";
@@ -26,7 +27,7 @@ export class ModalManager {
     this.backdrop = backdropEl;
     this.box = boxEl;
     this.resumeBtn = resumeBtnEl;
-    this.actions = actions; // { sendAction, showToast, returnToLobby }
+    this.actions = actions; // { sendAction, showToast, returnToLobby, rematch }
     this.currentModal = null;
     this.peeking = false;
 
@@ -42,6 +43,7 @@ export class ModalManager {
     this.peeking = false;
     this.backdrop.classList.add("hidden");
     this.resumeBtn.classList.add("hidden");
+    this.box.classList.remove("gold-pick-modal");
     this.box.innerHTML = "";
   }
 
@@ -58,6 +60,7 @@ export class ModalManager {
 
   // ==================== 1. TRADE MODAL (FIG 3 STYLE) ====================
   openTrade(roomState, defaultTab = "players") {
+    this.box.classList.remove("gold-pick-modal");
     this.currentModal = {
       type: "trade",
       tab: defaultTab,
@@ -89,6 +92,7 @@ export class ModalManager {
       cg[r] = offer.give[r] || 0;
       cw[r] = Math.min(me.resources[r] || 0, offer.want[r] || 0);
     }
+    this.box.classList.remove("gold-pick-modal");
     this.currentModal = {
       type: "trade",
       tab: "players",
@@ -471,6 +475,7 @@ export class ModalManager {
       if (!this.peeking) this.renderDiscard(roomState);
       return;
     }
+    this.box.classList.remove("gold-pick-modal");
     this.currentModal = {
       type: "discard",
       picked: { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 },
@@ -530,8 +535,98 @@ export class ModalManager {
     };
   }
 
+  // ==================== 2B. SEAFARERS GOLD RIVER PICK MODAL ====================
+  openGoldPick(roomState) {
+    const need = roomState.game.legal_actions.must_pick_gold_count || 0;
+    if (need <= 0) return;
+    if (this.currentModal && this.currentModal.type === "gold_pick") {
+      if (!this.peeking) this.renderGoldPick(roomState);
+      return;
+    }
+    this.box.classList.add("gold-pick-modal");
+    this.currentModal = {
+      type: "gold_pick",
+      picked: { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 },
+    };
+    this.peeking = false;
+    this.resumeBtn.classList.add("hidden");
+    this.backdrop.classList.remove("hidden");
+    this.renderGoldPick(roomState);
+  }
+
+  renderGoldPick(roomState) {
+    const g = roomState.game;
+    const me = g.players.find((p) => p.player_id === roomState.viewer_id);
+    const need = g.legal_actions.must_pick_gold_count || 0;
+    if (!me || need <= 0) { this.close(); return; }
+
+    const isInf = Boolean(g.config?.infinite_bank);
+    const picked = this.currentModal.picked;
+
+    // Dynamically clamp picks if finite bank stock shrank while another player submitted first
+    for (const r of RESOURCES) {
+      const maxStock = isInf ? need : (g.bank?.[r] ?? 0);
+      if ((picked[r] || 0) > maxStock) picked[r] = Math.max(0, maxStock);
+    }
+    let total = Object.values(picked).reduce((a, b) => a + b, 0);
+    while (total > need) {
+      const r = RESOURCES.find((k) => (picked[k] || 0) > 0);
+      if (!r) break;
+      picked[r] -= 1;
+      total -= 1;
+    }
+
+    this.box.innerHTML = `
+      <div class="modal-header">
+        <span class="modal-title" style="display:flex;align-items:center;gap:6px;">
+          ✨ 金河产出：自选 ${need} 张任意资源
+        </span>
+        <button id="gp-peek" class="btn btn-parchment btn-sm">偷看棋盘</button>
+      </div>
+      <div class="ornament-divider">◆</div>
+      <div class="muted-tip">你相邻的金河产出资源！请从银行任选 <strong>${need}</strong> 张（已选 <strong>${total} / ${need}</strong>）</div>
+      <div class="trade-grid">
+        ${RESOURCES.map((r) => {
+          const stock = isInf ? Infinity : (g.bank?.[r] ?? 0);
+          const stockLabel = isInf ? "库 ∞" : `库 ${stock}`;
+          const p = picked[r] || 0;
+          const canAdd = total < need && p < stock;
+          return `
+            <div class="trade-res-btn ${p > 0 ? "picked" : ""}">
+              ${RESOURCE_META[r].svg}
+              <div style="font-size:11px;font-weight:800;color:${!isInf && stock === 0 ? "#c92a2a" : "#6c5b43"};">${stockLabel}</div>
+              <div class="res-count">${p > 0 ? `<span class="delta-up">+${p}</span>` : "0"}</div>
+              <div style="display:flex;justify-content:center;gap:4px;margin-top:4px;">
+                <button class="btn btn-ghost btn-sm" data-gpminus="${r}" ${p <= 0 ? "disabled" : ""}>-</button>
+                <button class="btn btn-parchment btn-sm" data-gpplus="${r}" ${!canAdd ? "disabled" : ""}>+</button>
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+      <button id="gp-confirm" class="btn btn-gold btn-block" style="margin-top:12px;" ${total !== need ? "disabled" : ""}>确认领取（${total}/${need}）</button>
+    `;
+
+    this.box.querySelector("#gp-peek").onclick = () => this.peekBoard();
+    this.box.querySelectorAll("[data-gpplus]").forEach((b) => {
+      b.onclick = () => { picked[b.dataset.gpplus]++; this.renderGoldPick(roomState); };
+    });
+    this.box.querySelectorAll("[data-gpminus]").forEach((b) => {
+      b.onclick = () => { picked[b.dataset.gpminus]--; this.renderGoldPick(roomState); };
+    });
+    this.box.querySelector("#gp-confirm").onclick = async () => {
+      const payload = {};
+      for (const r of RESOURCES) {
+        if ((picked[r] || 0) > 0) payload[r] = picked[r];
+      }
+      const ok = await this.actions.sendAction("pick_gold_resources", { resources: payload });
+      if (ok) this.close();
+    };
+  }
+
   // ==================== 3. DEVELOPMENT CARDS MODAL ====================
   openDevCards(roomState) {
+    this.box.classList.remove("gold-pick-modal");
     this.currentModal = { type: "dev", yopPicks: [], monoRes: null };
     this.peeking = false;
     this.resumeBtn.classList.add("hidden");
@@ -647,15 +742,17 @@ export class ModalManager {
     };
   }
 
-  // ==================== 4. ROBBER STEAL TARGET MODAL ====================
+  // ==================== 4. ROBBER / PIRATE STEAL TARGET MODAL ====================
   openSteal(roomState) {
     const targets = roomState.game.legal_actions.steal_targets || [];
     if (!targets.length) return;
+    this.box.classList.remove("gold-pick-modal");
     this.currentModal = { type: "steal" };
     this.peeking = false;
     this.resumeBtn.classList.add("hidden");
     this.backdrop.classList.remove("hidden");
 
+    const isPirate = roomState.game.active_raider === "pirate";
     const rows = targets.map((pid) => {
       const p = roomState.game.players.find((x) => x.player_id === pid);
       return `<button class="btn btn-teal btn-block" data-steal="${pid}" style="margin-top:8px;background:${PLAYER_COLORS[p.color]};">
@@ -665,10 +762,12 @@ export class ModalManager {
 
     this.box.innerHTML = `
       <div class="modal-header">
-        <span class="modal-title" style="display:flex;align-items:center;gap:6px;">${HUD_SVG.robber} 选择抢劫对象</span>
+        <span class="modal-title" style="display:flex;align-items:center;gap:6px;">
+          ${isPirate ? "🏴‍☠️ 海盗船掠夺：选择对象" : `${HUD_SVG.robber} 选择抢劫对象`}
+        </span>
       </div>
       <div class="ornament-divider">◆</div>
-      <div class="muted-tip">该地块相邻多位对手，请选择 1 名进行随机抽牌：</div>
+      <div class="muted-tip">${isPirate ? "该海域相邻多位对手的船只，请选择 1 名进行随机抽牌：" : "该地块相邻多位对手，请选择 1 名进行随机抽牌："}</div>
       ${rows}
     `;
     this.box.querySelectorAll("[data-steal]").forEach((b) => {
@@ -683,16 +782,19 @@ export class ModalManager {
   openFinalScores(roomState) {
     const scores = roomState.game.final_scores;
     if (!scores) return;
+    this.box.classList.remove("gold-pick-modal");
     this.currentModal = { type: "final" };
     this.peeking = false;
     this.resumeBtn.classList.add("hidden");
     this.backdrop.classList.remove("hidden");
 
+    const isSeafarers = Boolean(roomState.game?.config?.is_seafarers);
+    const gridCls = isSeafarers ? "seafarers-score" : "";
     const ranks = ["1st", "2nd", "3rd", "4th"];
     const diamond = (val) => (val > 0 ? `<span class="score-diamond"><span>+${val}</span></span>` : `<span style="opacity:0.45;">0</span>`);
 
     const rowsHtml = scores.map((r, idx) => `
-      <div class="score-row" style="background:${PLAYER_COLORS[r.color] || "#333"};">
+      <div class="score-row ${gridCls}" style="background:${PLAYER_COLORS[r.color] || "#333"};">
         <div>${ranks[idx] || idx + 1}</div>
         <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.name)}</div>
         <div class="score-cell">${diamond(r.settlements)}</div>
@@ -700,6 +802,7 @@ export class ModalManager {
         <div class="score-cell">${diamond(r.largest_army_vp)}</div>
         <div class="score-cell">${diamond(r.longest_road_vp)}</div>
         <div class="score-cell">${diamond(r.vp_cards)}</div>
+        ${isSeafarers ? `<div class="score-cell">${diamond(r.bonus_vp || 0)}</div>` : ""}
         <div class="score-cell">
           <div class="score-diamond score-total-diamond"><span>${r.total_vp}</span></div>
           <div style="font-size:9px;color:#ffe59e;margin-top:2px;">★</div>
@@ -713,14 +816,15 @@ export class ModalManager {
         <div class="ribbon-title">终局得分榜 · Final Scores</div>
       </div>
       <div class="ornament-divider">◆</div>
-      <div class="score-head">
+      <div class="score-head ${gridCls}">
         <div>名次</div>
         <div style="text-align:left;">玩家</div>
         <div title="村庄">${HUD_SVG.settlement}<br/>村庄</div>
         <div title="城市">${HUD_SVG.city}<br/>城市</div>
         <div title="最大军队">${HUD_SVG.knight}<br/>军队</div>
-        <div title="最长道路">${HUD_SVG.road}<br/>道路</div>
+        <div title="${isSeafarers ? "最长贸易路线" : "最长道路"}">${HUD_SVG.road}<br/>${isSeafarers ? "路线" : "道路"}</div>
         <div title="胜利分卡">${HUD_SVG.vp}<br/>分卡</div>
+        ${isSeafarers ? `<div title="外岛开拓奖励分">🏝<br/>外岛</div>` : ""}
         <div>总分</div>
       </div>
       ${rowsHtml}

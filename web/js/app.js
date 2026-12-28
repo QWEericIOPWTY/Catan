@@ -1,6 +1,7 @@
 /**
  * Main Catan frontend application controller.
  * Connects lobby, waiting room, heraldic desktop/mobile HUD, SVG board, confirm bar, and modals.
+ * Supports Classic (standard / 1v1_fast) and Seafarers (seafarers_shores / seafarers_fog).
  */
 
 import { DEV_MODE, api, clearSession, loadSession, RealtimeClient, saveSession } from "./api.js";
@@ -8,15 +9,38 @@ import { BoardView } from "./board_svg.js";
 import { DEV_CARD_IMG, HUD_SVG, RESOURCE_CARD_IMG, renderDieSvg } from "./icons.js";
 import { ModalManager } from "./modals.js";
 import { soundFx } from "./sound.js";
-import { BUILD_COSTS, DEV_CARD_META, NUMBER_PIPS, PLAYER_COLORS, RESOURCE_META, RESOURCES, formatBundleHtml } from "./theme.js";
+import { BUILD_COSTS, DEV_CARD_META, NUMBER_PIPS, PLAYER_COLORS, RESOURCE_META, RESOURCES, formatBundle, formatBundleHtml } from "./theme.js";
 
 const $ = (id) => document.getElementById(id);
+
+const SHIP_COST = { wood: 1, sheep: 1 };
+const ALL_BUILD_COSTS = { ...BUILD_COSTS, ship: SHIP_COST };
+
+const TERRAIN_LABELS = {
+  forest: "森林（木材）",
+  hills: "丘陵（砖块）",
+  pasture: "草原（羊毛）",
+  fields: "农田（小麦）",
+  mountains: "矿山（矿石）",
+  desert: "沙漠",
+  gold: "金河（自选资源）",
+  sea: "海洋",
+};
+
+const MODE_LABELS = {
+  standard: "标准局",
+  "1v1_fast": "1v1 极速局",
+  seafarers_shores: "航海家：新海岸",
+  seafarers_fog: "航海家：迷雾岛",
+};
 
 const appState = {
   session: null,      // { room_code, player_id, token, is_spectator }
   room: null,         // latest projected room snapshot
-  buildMode: null,    // "road" | "settlement" | "city" | null
-  pendingConfirm: null, // { action, payload, targetId, label, cost }
+  buildMode: null,    // "road" | "ship" | "move_ship" | "settlement" | "city" | null
+  moveShipFrom: null, // number | null (two-step ship move source edge)
+  coastalChoice: "road", // "road" | "ship" (segmented toggle for coastal edges in SETUP_ROAD / ROAD_BUILDING)
+  pendingConfirm: null, // { action, payload, targetId, label, cost, isCoastal?, isMoveShip? }
   lastDiceKey: null,
   prevResources: null, // { brick, wood, sheep, wheat, ore } for +1/-1 change popups
   recentResDeltas: {}, // { res: { delta, expiresAt } }
@@ -31,7 +55,7 @@ const appState = {
   unreadChat: 0,
   sideTab: "log",     // "log" | "stats" | "chat"
   finalShown: false,
-  buildBtnMeta: {},   // { road, settlement, city, dev_card: { enabled, title, cost, reason } }
+  buildBtnMeta: {},   // { road, ship, move_ship, settlement, city, dev_card: { enabled, title, cost, reason } }
   gameSeq: 0,
   lastActivePlayerId: null,
   seenIncomingOfferIds: new Set(),
@@ -59,8 +83,9 @@ function showBuildHint(key) {
   const pop = $("build-hint-popover");
   if (!meta || !pop) return;
   const res = appState.room?.game?.players?.find((p) => p.player_id === appState.room.viewer_id)?.resources || null;
-  const chipsHtml = RESOURCES.filter((r) => (meta.cost[r] || 0) > 0).map((r) => {
-    const need = meta.cost[r];
+  const costObj = meta.cost || {};
+  const chipsHtml = RESOURCES.filter((r) => (costObj[r] || 0) > 0).map((r) => {
+    const need = costObj[r];
     const have = res ? (res[r] || 0) : null;
     const lack = have !== null ? Math.max(0, need - have) : 0;
     const stateCls = have === null ? "" : (lack > 0 ? "lack" : "ok");
@@ -73,7 +98,7 @@ function showBuildHint(key) {
       <span class="build-hint-title">${esc(meta.title)}</span>
       <span class="build-hint-close">轻触关闭</span>
     </div>
-    <div class="build-hint-costs">${chipsHtml}</div>
+    ${chipsHtml ? `<div class="build-hint-costs">${chipsHtml}</div>` : ""}
     <div class="build-hint-reason">${esc(meta.reason)}</div>
   `;
   pop.classList.remove("hidden");
@@ -140,6 +165,8 @@ function returnToLobby() {
   appState.session = null;
   appState.room = null;
   appState.buildMode = null;
+  appState.moveShipFrom = null;
+  appState.coastalChoice = "road";
   appState.pendingConfirm = null;
   appState.lastDiceKey = null;
   appState.prevResources = null;
@@ -172,7 +199,7 @@ const modals = new ModalManager(
 const boardView = new BoardView($("catan-svg"), $("board-viewport"), {
   onSelectVertex: (vid) => handleBoardPick("vertex", vid),
   onSelectEdge: (eid) => handleBoardPick("edge", eid),
-  onSelectTile: (tid) => handleBoardPick("tile", tid),
+  onSelectTile: (tid, raiderKind) => handleBoardPick("tile", tid, raiderKind),
 });
 
 const realtime = new RealtimeClient(
@@ -195,7 +222,14 @@ function describeVertexYield(board, vid) {
   const tilesDesc = [];
   for (const tid of (v.tile_ids || [])) {
     const t = board.tiles?.[tid] || (board.tiles || []).find((x) => x.id === tid);
-    if (!t || !t.resource) continue;
+    if (!t) continue;
+    if (t.terrain === "gold") {
+      const pips = NUMBER_PIPS[t.number] || 0;
+      totalPips += pips;
+      tilesDesc.push(`金${t.number || ""}`);
+      continue;
+    }
+    if (!t.resource) continue;
     const pips = NUMBER_PIPS[t.number] || 0;
     totalPips += pips;
     const rShort = RESOURCE_META[t.resource]?.label?.[0] || t.resource;
@@ -211,9 +245,21 @@ function describeVertexYield(board, vid) {
   return parts.length ? `（${parts.join(" ｜ ")}）` : "";
 }
 
-function handleBoardPick(kind, id) {
+function buildEdgeConfirmForPhase(phase, edgeId, useShip, isCoastal) {
+  if (phase === "SETUP_ROUND_1_ROAD" || phase === "SETUP_ROUND_2_ROAD") {
+    return useShip
+      ? { action: "place_setup_ship", payload: { edge_id: edgeId }, targetId: edgeId, label: "在此放置初始船只？", cost: null, isCoastal }
+      : { action: "place_setup_road", payload: { edge_id: edgeId }, targetId: edgeId, label: "在此放置初始道路？", cost: null, isCoastal };
+  }
+  return useShip
+    ? { action: "place_road_building_ship", payload: { edge_id: edgeId }, targetId: edgeId, label: "建造免费船只？", cost: null, isCoastal }
+    : { action: "place_road_building_road", payload: { edge_id: edgeId }, targetId: edgeId, label: "修建免费道路？", cost: null, isCoastal };
+}
+
+function handleBoardPick(kind, id, extra = null) {
   const g = appState.room?.game;
   if (!g) return;
+  const la = g.legal_actions || {};
 
   if (kind === "vertex") {
     const yieldTip = describeVertexYield(g.board, id);
@@ -225,21 +271,79 @@ function handleBoardPick(kind, id) {
       appState.pendingConfirm = { action: "upgrade_city", payload: { vertex_id: id }, targetId: id, label: `升级城市${yieldTip}`, cost: BUILD_COSTS.city };
     }
   } else if (kind === "edge") {
-    if (g.phase === "SETUP_ROUND_1_ROAD" || g.phase === "SETUP_ROUND_2_ROAD") {
-      appState.pendingConfirm = { action: "place_setup_road", payload: { edge_id: id }, targetId: id, label: "在此放置初始道路？", cost: null };
-    } else if (g.phase === "ROAD_BUILDING") {
-      appState.pendingConfirm = { action: "place_road_building_road", payload: { edge_id: id }, targetId: id, label: "修建免费道路？", cost: null };
+    if (g.phase === "SETUP_ROUND_1_ROAD" || g.phase === "SETUP_ROUND_2_ROAD" || g.phase === "ROAD_BUILDING") {
+      const roadEdges = la.road_edges || [];
+      const shipEdges = la.ship_edges || [];
+      const inRoad = roadEdges.includes(id);
+      const inShip = shipEdges.includes(id);
+      const isCoastal = inRoad && inShip;
+      let useShip = false;
+      if (isCoastal) {
+        useShip = appState.coastalChoice === "ship";
+      } else if (inShip && !inRoad) {
+        useShip = true;
+      }
+      appState.pendingConfirm = buildEdgeConfirmForPhase(g.phase, id, useShip, isCoastal);
     } else if (appState.buildMode === "road") {
       appState.pendingConfirm = { action: "build_road", payload: { edge_id: id }, targetId: id, label: "在此修建道路？", cost: BUILD_COSTS.road };
+    } else if (appState.buildMode === "ship") {
+      appState.pendingConfirm = { action: "build_ship", payload: { edge_id: id }, targetId: id, label: "在此建造船只？", cost: SHIP_COST };
+    } else if (appState.buildMode === "move_ship") {
+      if (appState.moveShipFrom === null) {
+        appState.moveShipFrom = id;
+        appState.pendingConfirm = null;
+        showToast("已选中源船，请点击金色高亮的目标航线");
+      } else {
+        appState.pendingConfirm = {
+          action: "move_ship",
+          payload: { from_edge_id: appState.moveShipFrom, to_edge_id: id },
+          targetId: id,
+          label: "确认将该船只移至此航线？",
+          cost: null,
+          isMoveShip: true,
+        };
+      }
     }
   } else if (kind === "tile" && g.phase === "ROBBER_MOVE") {
-    appState.pendingConfirm = { action: "move_robber", payload: { tile_id: id }, targetId: id, label: "将强盗移至该地块？", cost: null };
+    const isPirate = extra === "pirate" || (la.pirate_tiles || []).includes(id);
+    if (isPirate) {
+      appState.pendingConfirm = { action: "move_pirate", payload: { tile_id: id }, targetId: id, label: "将海盗船移至该海域？", cost: null };
+    } else {
+      appState.pendingConfirm = { action: "move_robber", payload: { tile_id: id }, targetId: id, label: "将强盗移至该地块？", cost: null };
+    }
   }
   renderGame();
 }
 
-$("btn-confirm-no").onclick = () => {
+function setCoastalChoice(choice) {
+  appState.coastalChoice = choice;
+  const g = appState.room?.game;
+  if (g && appState.pendingConfirm && appState.pendingConfirm.isCoastal) {
+    appState.pendingConfirm = buildEdgeConfirmForPhase(
+      g.phase,
+      appState.pendingConfirm.targetId,
+      choice === "ship",
+      true
+    );
+  }
+  renderGame();
+}
+
+$("btn-coastal-road").onclick = () => setCoastalChoice("road");
+$("btn-coastal-ship").onclick = () => setCoastalChoice("ship");
+
+$("btn-confirm-alt").onclick = () => {
+  appState.moveShipFrom = null;
   appState.pendingConfirm = null;
+  renderGame();
+};
+
+$("btn-confirm-no").onclick = () => {
+  if (appState.pendingConfirm) {
+    appState.pendingConfirm = null;
+  } else if (appState.buildMode === "move_ship" && appState.moveShipFrom !== null) {
+    appState.moveShipFrom = null;
+  }
   renderGame();
 };
 
@@ -248,6 +352,7 @@ $("btn-confirm-yes").onclick = async () => {
   const { action, payload } = appState.pendingConfirm;
   appState.pendingConfirm = null;
   appState.buildMode = null;
+  appState.moveShipFrom = null;
   await sendAction(action, payload);
 };
 
@@ -326,7 +431,6 @@ function renderChat(snap) {
 }
 
 function syncChatAndEmotes(snap) {
-  // 1. Chat messages
   const msgs = snap.chat || [];
   if (!appState.chatInitialized) {
     appState.chatInitialized = true;
@@ -350,7 +454,6 @@ function syncChatAndEmotes(snap) {
     renderChat(snap);
   }
 
-  // 2. Floating emotes (deduplicated by seenEmoteIds)
   const emotes = snap.recent_emotes || [];
   if (!appState.emotesInitialized) {
     appState.emotesInitialized = true;
@@ -484,6 +587,8 @@ function ensureGameStaticIcons() {
   $("award-army-icon").innerHTML = HUD_SVG.knight;
   $("award-road-icon").innerHTML = HUD_SVG.road;
   $("cost-road").innerHTML = renderCostIcons(BUILD_COSTS.road);
+  if ($("cost-ship")) $("cost-ship").innerHTML = renderCostIcons(SHIP_COST);
+  if ($("cost-move-ship")) $("cost-move-ship").innerHTML = `<span class="move-ship-tag">1次/回合</span>`;
   $("cost-settlement").innerHTML = renderCostIcons(BUILD_COSTS.settlement);
   $("cost-city").innerHTML = renderCostIcons(BUILD_COSTS.city);
   $("cost-dev").innerHTML = renderCostIcons(BUILD_COSTS.dev_card);
@@ -507,9 +612,9 @@ function consumeNewEvents(snap) {
       const meta = DEV_CARD_META[e.card] || { label: e.card, desc: "" };
       let effectPill = "立即发动效果";
       if (e.card === "knight") {
-        effectPill = "⚔ 移动强盗 · 抢夺 1 张资源";
+        effectPill = g.config?.is_seafarers ? "⚔ 移动强盗或海盗船 · 抢夺 1 张资源" : "⚔ 移动强盗 · 抢夺 1 张资源";
       } else if (e.card === "road_building") {
-        effectPill = "🛤 免费修建最多 2 条道路";
+        effectPill = g.config?.is_seafarers ? "🛤 免费修建最多 2 条道路或船只" : "🛤 免费修建最多 2 条道路";
       } else if (e.card === "monopoly" && e.resource) {
         const rLabel = RESOURCE_META[e.resource]?.label || e.resource;
         effectPill = `💰 收缴全场 ${rLabel} ×${e.total_taken || 0}`;
@@ -527,16 +632,17 @@ function consumeNewEvents(snap) {
         duration: 3800,
       });
     } else if (e.type === "longest_road_changed") {
+      const titleLbl = g.config?.is_seafarers ? "最长贸易路线" : "最长道路";
       if (e.new_holder) {
         enqueueSpotlight({
           img: "/assets/icons/road.webp",
-          title: "🛤 最长道路易主（+2 胜利分）",
-          sub: `${nameOf(e.new_holder)} 连续道路达到 ${e.length} 段！`,
+          title: `🛤 ${titleLbl}易主（+2 胜利分）`,
+          sub: `${nameOf(e.new_holder)} 连续路线达到 ${e.length} 段！`,
           color: colorOf(e.new_holder),
           duration: 3600,
         });
       } else {
-        showToast("🛤 「最长道路」奖励暂时空置");
+        showToast(`🛤 「${titleLbl}」奖励暂时空置`);
       }
     } else if (e.type === "largest_army_changed" && e.new_holder) {
       enqueueSpotlight({
@@ -549,8 +655,40 @@ function consumeNewEvents(snap) {
     } else if (e.type === "dice_rolled") {
       if (e.total === 7) soundFx.playRobber();
       else soundFx.playDice();
-    } else if (e.type === "built_road" || e.type === "built_settlement") {
+    } else if (e.type === "built_road" || e.type === "built_settlement" || e.type === "built_ship" || e.type === "moved_ship") {
       soundFx.playBuild();
+    } else if (e.type === "pirate_moved") {
+      soundFx.playRobber();
+      showToast(`🏴‍☠️ ${nameOf(e.player_id)} 移动了海盗船`);
+    } else if (e.type === "pirate_stole") {
+      showToast(`🏴‍☠️ ${nameOf(e.thief_id)} 的海盗船劫走了 ${nameOf(e.victim_id)} 1 张资源`);
+    } else if (e.type === "gold_picked") {
+      const pickedStr = formatBundle(e.resources || {});
+      showToast(`✨ ${nameOf(e.player_id)} 从金河领取了 ${pickedStr}`);
+    } else if (e.type === "gold_skipped_empty_bank") {
+      showToast(`⚠️ 银行库存已空，${nameOf(e.player_id)} 跳过金河领牌`);
+    } else if (e.type === "island_bonus_earned") {
+      soundFx.playTrade();
+      enqueueSpotlight({
+        img: "/assets/icons/trophy.webp",
+        title: `🏝 远航开拓奖励（+${e.vp || 2} 胜利分）`,
+        sub: `${nameOf(e.player_id)} 首次登陆外岛 #${e.island_id}！`,
+        color: colorOf(e.player_id),
+        duration: 3600,
+      });
+    } else if (e.type === "fog_revealed") {
+      soundFx.playTurn();
+      const tLabel = TERRAIN_LABELS[e.terrain] || e.terrain;
+      const numPart = e.number ? `（数字 ${e.number}）` : "";
+      const bonusPart = e.bonus_resource
+        ? `，奖励 1 ${RESOURCE_META[e.bonus_resource]?.label || e.bonus_resource}`
+        : (e.terrain === "gold" ? "，可自选 1 张任意资源！" : "");
+      enqueueSpotlight({
+        title: "🧭 迷雾散开！发现新海域",
+        sub: `${nameOf(e.player_id)} 翻出${tLabel}${numPart}${bonusPart}`,
+        color: colorOf(e.player_id),
+        duration: 3400,
+      });
     } else if (e.type === "upgraded_city") {
       soundFx.playBuild();
       enqueueSpotlight({
@@ -600,11 +738,12 @@ async function refreshOpenRooms() {
     list.innerHTML = rooms.map((r) => {
       const canJoin = r.status === "lobby" && r.players_count < r.max_players;
       const statusLabel = r.status === "lobby" ? "候场中" : r.status === "playing" ? "对局中" : "已结束";
+      const modeLbl = MODE_LABELS[r.mode] || "";
       return `
         <div class="open-room-row">
           <div>
             <strong>#${esc(r.room_code)}</strong> · ${esc(r.host_name)}
-            <div class="open-room-sub">${statusLabel} · ${r.players_count}/${r.max_players}人${r.spectators_count ? ` · ${r.spectators_count}观战` : ""} · ${r.victory_points}分</div>
+            <div class="open-room-sub">${statusLabel}${modeLbl ? ` · ${modeLbl}` : ""} · ${r.players_count}/${r.max_players}人${r.spectators_count ? ` · ${r.spectators_count}观战` : ""} · ${r.victory_points}分</div>
           </div>
           <div class="open-room-btns">
             ${canJoin ? `<button class="btn btn-teal btn-sm" data-quick-join="${esc(r.room_code)}">加入</button>` : ""}
@@ -701,6 +840,8 @@ function onRoomState(snap) {
     boardView.reset();
     modals.close();
     appState.buildMode = null;
+    appState.moveShipFrom = null;
+    appState.coastalChoice = "road";
     appState.pendingConfirm = null;
     appState.lastDiceKey = null;
     appState.prevResources = null;
@@ -746,8 +887,13 @@ const COLOR_LABELS = { red: "红", blue: "蓝", green: "绿", purple: "紫" };
 function renderWaitingRoom(snap) {
   $("wait-room-code").textContent = snap.room_code;
   const c = snap.config;
+  const modeText = MODE_LABELS[c.mode] || "标准局";
+  const isSeafarers = c.mode === "seafarers_shores" || c.mode === "seafarers_fog";
+  const mapText = isSeafarers
+    ? (c.mode === "seafarers_fog" ? "42格动态迷雾海域" : "官方航海多岛图")
+    : (c.board_type === "beginner" ? "新手平衡图" : "官方螺旋公平图");
   $("wait-config-summary").textContent =
-    `模式：${c.mode === "1v1_fast" ? "1v1 极速局" : "标准局"} · 目标 ${c.victory_points} 分 · ${c.board_type === "beginner" ? "新手平衡图" : "官方螺旋公平图"}` +
+    `模式：${modeText} · 目标 ${c.victory_points} 分 · ${mapText}` +
     (c.balanced_dice ? " · 平衡骰子" : "") +
     (c.friendly_robber ? " · 友善强盗" : "") +
     (c.infinite_bank ? " · 无限银行" : "");
@@ -780,7 +926,6 @@ function renderWaitingRoom(snap) {
     };
   });
 
-  // Color picker (seated players only)
   const mySeat = snap.seats.find((s) => s.player_id === snap.viewer_id);
   const colorWrap = $("wait-color-wrap");
   if (mySeat && !snap.is_spectator) {
@@ -805,7 +950,6 @@ function renderWaitingRoom(snap) {
     colorWrap.classList.add("hidden");
   }
 
-  // Host first-player selector
   const fpWrap = $("wait-first-player-wrap");
   if (isHost) {
     fpWrap.classList.remove("hidden");
@@ -851,13 +995,32 @@ function getActiveBoardTargets(game) {
     return { type: "vertex", ids: la.settlement_vertices || [] };
   }
   if (game.phase === "SETUP_ROUND_1_ROAD" || game.phase === "SETUP_ROUND_2_ROAD" || game.phase === "ROAD_BUILDING") {
-    return { type: "edge", ids: la.road_edges || [] };
+    const roadEdges = la.road_edges || [];
+    const shipEdges = la.ship_edges || [];
+    if (roadEdges.length > 0 && shipEdges.length > 0) {
+      const union = Array.from(new Set([...roadEdges, ...shipEdges]));
+      return { type: "edge", ids: union, style: appState.coastalChoice === "ship" ? "ship" : "road" };
+    }
+    if (shipEdges.length > 0) {
+      return { type: "edge", ids: shipEdges, style: "ship" };
+    }
+    return { type: "edge", ids: roadEdges, style: "road" };
   }
   if (game.phase === "ROBBER_MOVE") {
-    return { type: "tile", ids: la.robber_tiles || [] };
+    const robberIds = la.robber_tiles || [];
+    const pirateIds = la.pirate_tiles || [];
+    return { type: "tile", ids: [...robberIds, ...pirateIds], robberIds, pirateIds };
   }
   if (game.phase === "MAIN") {
-    if (appState.buildMode === "road") return { type: "edge", ids: la.road_edges || [] };
+    if (appState.buildMode === "road") return { type: "edge", ids: la.road_edges || [], style: "road" };
+    if (appState.buildMode === "ship") return { type: "edge", ids: la.ship_edges || [], style: "ship" };
+    if (appState.buildMode === "move_ship") {
+      const movable = la.movable_ship_edges || {};
+      if (appState.moveShipFrom === null) {
+        return { type: "edge", ids: Object.keys(movable).map(Number), style: "move_ship_source" };
+      }
+      return { type: "edge", ids: movable[String(appState.moveShipFrom)] || [], style: "move_ship_target" };
+    }
     if (appState.buildMode === "settlement") return { type: "vertex", ids: la.settlement_vertices || [] };
     if (appState.buildMode === "city") return { type: "vertex", ids: la.city_vertices || [] };
   }
@@ -869,17 +1032,19 @@ function phaseStatusText(snap) {
   const active = g.players.find((p) => p.player_id === g.current_player_id);
   const name = active ? active.name : "";
   const isMe = g.current_player_id === snap.viewer_id;
+  const isSea = Boolean(g.config?.is_seafarers);
   const map = {
     SETUP_ROUND_1_SETTLEMENT: isMe ? "开局第 1 轮：请选择你的第 1 座村庄" : `等待 ${name} 放置第 1 座村庄…`,
-    SETUP_ROUND_1_ROAD:       isMe ? "开局第 1 轮：请连接第 1 条道路" : `等待 ${name} 放置第 1 条道路…`,
+    SETUP_ROUND_1_ROAD:       isMe ? (isSea ? "开局第 1 轮：请连接第 1 条道路或船只" : "开局第 1 轮：请连接第 1 条道路") : `等待 ${name} 放置初始路线…`,
     SETUP_ROUND_2_SETTLEMENT: isMe ? "开局第 2 轮：请选择第 2 座村庄（领初始资源）" : `等待 ${name} 放置第 2 座村庄…`,
-    SETUP_ROUND_2_ROAD:       isMe ? "开局第 2 轮：请连接第 2 条道路" : `等待 ${name} 放置第 2 条道路…`,
+    SETUP_ROUND_2_ROAD:       isMe ? (isSea ? "开局第 2 轮：请连接第 2 条道路或船只" : "开局第 2 轮：请连接第 2 条道路") : `等待 ${name} 放置初始路线…`,
     PRE_ROLL:                 isMe ? "你的回合：请掷骰子（或先打 1 张发展卡）" : `轮到 ${name} 掷骰子…`,
     DISCARD:                  "掷出了 7！等待手牌超限玩家并行弃牌…",
-    ROBBER_MOVE:              isMe ? "请点击地块移动强盗" : `等待 ${name} 移动强盗…`,
-    ROBBER_STEAL:             isMe ? "请选择要抢劫的相邻对手" : `等待 ${name} 选择抢劫对象…`,
-    ROAD_BUILDING:            isMe ? `道路建设卡：还可免费修 ${g.road_building_remaining} 条路` : `${name} 正在使用道路建设卡…`,
-    MAIN:                     isMe ? "你的主行动阶段：可自由交易、建造或结束回合" : `${name} 正在行动中…`,
+    GOLD_PICK:                "✨ 金河产出！等待相邻玩家并行自选资源…",
+    ROBBER_MOVE:              isMe ? (isSea ? "请点击陆地移动强盗，或点击海洋移动海盗船" : "请点击地块移动强盗") : `等待 ${name} 移动${isSea ? "强盗 / 海盗船" : "强盗"}…`,
+    ROBBER_STEAL:             isMe ? (g.active_raider === "pirate" ? "请选择要被海盗船掠夺的对手" : "请选择要抢劫的相邻对手") : `等待 ${name} 选择掠夺对象…`,
+    ROAD_BUILDING:            isMe ? `道路建设卡：还可免费修 ${g.road_building_remaining} 段${isSea ? "（路或船）" : "道路"}` : `${name} 正在使用道路建设卡…`,
+    MAIN:                     isMe ? (appState.buildMode === "move_ship" ? (appState.moveShipFrom === null ? "移船第 1 步：请点击蓝光高亮的可移动船只" : "移船第 2 步：请点击金光高亮的目标航线") : "你的主行动阶段：可自由交易、建造或结束回合") : `${name} 正在行动中…`,
     GAME_OVER:                `对局结束！胜者：${g.players.find((p) => p.player_id === g.winner_id)?.name || ""}`,
   };
   return map[g.phase] || g.phase;
@@ -887,12 +1052,33 @@ function phaseStatusText(snap) {
 
 function renderRobberFloatCard(g) {
   const card = $("robber-float-card");
-  if (g.phase !== "DISCARD" && g.phase !== "ROBBER_MOVE" && g.phase !== "ROBBER_STEAL") {
+  if (g.phase !== "DISCARD" && g.phase !== "ROBBER_MOVE" && g.phase !== "ROBBER_STEAL" && g.phase !== "GOLD_PICK") {
     card.classList.add("hidden");
     return;
   }
   const active = g.players.find((p) => p.player_id === g.current_player_id);
+  const isSea = Boolean(g.config?.is_seafarers);
+  const isPirate = g.active_raider === "pirate";
+
+  if (g.phase === "GOLD_PICK") {
+    const names = Object.entries(g.pending_gold_picks || {})
+      .filter(([, cnt]) => cnt > 0)
+      .map(([pid, cnt]) => {
+        const p = g.players.find((x) => x.player_id === pid);
+        return `${esc(p?.name)}（选 ${cnt} 张）`;
+      });
+    card.innerHTML = `
+      <div style="font-size:22px;line-height:1;">✨</div>
+      <div class="robber-float-title">金河产出 · Gold River</div>
+      <div class="ornament-divider">◆</div>
+      <div class="robber-float-desc">等待相邻玩家自选银行资源：<br/>${names.join("、") || "处理中…"}</div>
+    `;
+    card.classList.remove("hidden");
+    return;
+  }
+
   let desc = "";
+  let title = isSea ? "强盗 / 海盗船" : "强盗 · Robber";
   if (g.phase === "DISCARD") {
     const names = Object.entries(g.pending_discards || {})
       .filter(([, cnt]) => cnt > 0)
@@ -902,14 +1088,19 @@ function renderRobberFloatCard(g) {
       });
     desc = `手牌超过上限的玩家需弃掉一半资源：<br/>${names.join("、") || "处理中…"}`;
   } else if (g.phase === "ROBBER_MOVE") {
-    desc = `等待 <strong>${esc(active?.name)}</strong> 将强盗移至新地块，封锁该地块的资源产出。`;
+    desc = isSea
+      ? `等待 <strong>${esc(active?.name)}</strong> 移动强盗（红框陆地）或海盗船（蓝框海洋）。`
+      : `等待 <strong>${esc(active?.name)}</strong> 将强盗移至新地块，封锁该地块的资源产出。`;
   } else {
-    desc = `等待 <strong>${esc(active?.name)}</strong> 从强盗相邻的对手手中随机抽取 1 张资源。`;
+    title = isPirate ? "🏴‍☠️ 海盗船掠夺" : "强盗 · Robber";
+    desc = isPirate
+      ? `等待 <strong>${esc(active?.name)}</strong> 从海盗船相邻航线的对手手中随机抽取 1 张资源。`
+      : `等待 <strong>${esc(active?.name)}</strong> 从强盗相邻的对手手中随机抽取 1 张资源。`;
   }
 
   card.innerHTML = `
     <div>${HUD_SVG.robber}</div>
-    <div class="robber-float-title">强盗 · Robber</div>
+    <div class="robber-float-title">${title}</div>
     <div class="ornament-divider">◆</div>
     <div class="robber-float-desc">${desc}</div>
   `;
@@ -923,6 +1114,19 @@ function renderGame() {
   const me = g.players.find((p) => p.player_id === snap.viewer_id);
   const la = g.legal_actions || {};
   const isHost = snap.viewer_id === snap.host_player_id;
+  const isSeafarers = Boolean(g.config?.is_seafarers);
+
+  // Validate moveShipFrom against live legal_actions
+  if (appState.moveShipFrom !== null) {
+    const dests = (la.movable_ship_edges || {})[String(appState.moveShipFrom)];
+    if (!dests || !dests.length || g.phase !== "MAIN" || !la.is_active) {
+      appState.moveShipFrom = null;
+    }
+  }
+  if (g.phase !== "MAIN" && appState.buildMode) {
+    appState.buildMode = null;
+    appState.moveShipFrom = null;
+  }
 
   const targets = getActiveBoardTargets(g);
   if (appState.pendingConfirm && !targets.ids.includes(appState.pendingConfirm.targetId)) {
@@ -973,9 +1177,11 @@ function renderGame() {
   }
   appState.prevPlayerHands = Object.fromEntries(g.players.map((p) => [p.player_id, p.hand_size]));
 
+  const roadLbl = isSeafarers ? "路线" : "道路";
   $("desktop-players-list").innerHTML = g.players.map((p) => {
     const isAct = p.player_id === g.current_player_id;
     const isDiscarding = g.phase === "DISCARD" && g.pending_discards[p.player_id];
+    const isGoldPicking = g.phase === "GOLD_PICK" && g.pending_gold_picks?.[p.player_id];
     const seat = seatMap[p.player_id] || {};
     const vpDisplay = p.player_id === snap.viewer_id ? p.total_vp : p.public_vp;
     const hasArmy = g.largest_army?.holder === p.player_id;
@@ -989,6 +1195,9 @@ function renderGame() {
     const handDeltaPill = activeRec
       ? `<span class="res-delta-pill ${activeRec.delta > 0 ? "gain" : "loss"}">${activeRec.delta > 0 ? `+${activeRec.delta}` : activeRec.delta}</span>`
       : "";
+    const bonusBadge = isSeafarers && (p.bonus_vp || 0) > 0
+      ? `<span class="pcard-bonus-vp" title="外岛开拓奖励分">+${p.bonus_vp}🏝</span>`
+      : "";
     return `
       <div class="player-card parchment-card ${isAct ? "active-turn" : ""}" style="--pcolor:${pColor};">
         <div class="pcard-head" style="background:${pColor};">
@@ -996,13 +1205,13 @@ function renderGame() {
           <div class="pcard-name" title="${esc(p.name)}">
             ${esc(p.name)}${p.player_id === snap.viewer_id ? " (你)" : ""}${seat.is_ai ? " [电脑]" : ""}${!seat.connected ? " [离线]" : ""}
           </div>
-          <div class="pcard-vp" title="胜利分">${vpDisplay} 分</div>
+          <div class="pcard-vp" title="胜利分">${vpDisplay} 分${bonusBadge}</div>
         </div>
         <div class="pstat-grid">
           <div class="pstat-cell ${handFlashCls}" title="资源手牌数">${HUD_SVG.bag}<span class="pstat-lbl">手牌</span><b>${p.hand_size}</b>${handDeltaPill}</div>
           <div class="pstat-cell" title="未打发展卡">${HUD_SVG.dev}<span class="pstat-lbl">发展卡</span><b>${p.unplayed_dev_cards}</b></div>
           <div class="pstat-cell ${hasArmy ? "pstat-award-held" : ""}" title="${hasArmy ? "持有最大军队 +2分" : "已打骑士数"}">${HUD_SVG.knight}<span class="pstat-lbl">骑士</span><b>${p.knights_played}</b>${hasArmy ? `<b class="m-award-tag">+2</b>` : ""}</div>
-          <div class="pstat-cell ${hasRoad ? "pstat-award-held" : ""}" title="${hasRoad ? "持有最长道路 +2分" : "最长道路"}">${HUD_SVG.road}<span class="pstat-lbl">道路</span><b>${p.longest_road_length}</b>${hasRoad ? `<b class="m-award-tag">+2</b>` : ""}</div>
+          <div class="pstat-cell ${hasRoad ? "pstat-award-held" : ""}" title="${hasRoad ? `持有最长${roadLbl} +2分` : `最长${roadLbl}`}">${HUD_SVG.road}<span class="pstat-lbl">${roadLbl}</span><b>${p.longest_road_length}</b>${hasRoad ? `<b class="m-award-tag">+2</b>` : ""}</div>
         </div>
         ${isHost && !seat.connected && !seat.is_ai ? `
           <div class="autopilot-chip">
@@ -1012,6 +1221,7 @@ function renderGame() {
             </button>
           </div>` : ""}
         ${isDiscarding ? `<div class="acting-bubble">弃牌中…</div>` : ""}
+        ${isGoldPicking ? `<div class="acting-bubble">金河选牌中…</div>` : ""}
       </div>
     `;
   }).join("");
@@ -1065,17 +1275,18 @@ function renderGame() {
         <div class="m-sub">
           <span>${HUD_SVG.bag}${p.hand_size}${mDeltaHtml}</span>
           <span class="${hasArmy ? "m-award-held" : ""}" title="${hasArmy ? "持有最大军队 +2分" : "已打骑士卡"}">${HUD_SVG.knight}${p.knights_played}${hasArmy ? `<b class="m-award-tag">+2</b>` : ""}</span>
-          <span class="${hasRoad ? "m-award-held" : ""}" title="${hasRoad ? "持有最长道路 +2分" : "最长连续道路"}">${HUD_SVG.road}${p.longest_road_length}${hasRoad ? `<b class="m-award-tag">+2</b>` : ""}</span>
+          <span class="${hasRoad ? "m-award-held" : ""}" title="${hasRoad ? `持有最长${roadLbl} +2分` : `最长连续${roadLbl}`}">${HUD_SVG.road}${p.longest_road_length}${hasRoad ? `<b class="m-award-tag">+2</b>` : ""}</span>
         </div>
       </div>
     `;
   }).join("");
 
-  // Awards banners (Fig 1 & 4 — tint claimed banner with holder's color)
+  // Awards banners
   const armyHolder = g.players.find((p) => p.player_id === g.largest_army.holder);
   const roadHolder = g.players.find((p) => p.player_id === g.longest_road.holder);
   const armyEl = $("award-army");
   const roadEl = $("award-road");
+  roadEl.querySelector(".award-label").textContent = isSeafarers ? "最长贸易路线" : "最长道路";
   armyEl.querySelector(".award-holder").textContent = armyHolder ? `${armyHolder.name} (${g.largest_army.size})` : "无人 (≥3)";
   roadEl.querySelector(".award-holder").textContent = roadHolder ? `${roadHolder.name} (${g.longest_road.length})` : "无人 (≥5)";
   armyEl.classList.toggle("claimed", Boolean(armyHolder));
@@ -1083,7 +1294,7 @@ function renderGame() {
   armyEl.style.background = armyHolder ? PLAYER_COLORS[armyHolder.color] : "";
   roadEl.style.background = roadHolder ? PLAYER_COLORS[roadHolder.color] : "";
 
-  // Fig 2 Floating Robber Event Card
+  // Fig 2 Floating Robber / Pirate / Gold Card
   renderRobberFloatCard(g);
 
   // Spectator banner & dev toolbar visibility
@@ -1092,7 +1303,7 @@ function renderGame() {
   $("dev-toolbar").classList.toggle("hidden", !(DEV_MODE && !snap.is_spectator && g.phase !== "GAME_OVER"));
 
   // 3. Bottom personal resources bar with +1/-1 gain/loss popups & LIVE COST DELTA PREVIEW
-  const previewCost = appState.pendingConfirm?.cost || (appState.buildMode ? BUILD_COSTS[appState.buildMode] : null);
+  const previewCost = appState.pendingConfirm?.cost || (appState.buildMode ? ALL_BUILD_COSTS[appState.buildMode] : null);
   if (me && me.resources) {
     const nowMs = Date.now();
     const newChanges = {};
@@ -1139,13 +1350,25 @@ function renderGame() {
     }).join("");
 
     $("left-roads").textContent = me.roads_left;
+    if ($("left-ships")) $("left-ships").textContent = me.ships_left ?? 15;
+    if ($("left-move-ship")) {
+      const movableCnt = Object.keys(la.movable_ship_edges || {}).length;
+      $("left-move-ship").textContent = movableCnt > 0 ? "1" : "0";
+    }
     $("left-settlements").textContent = me.settlements_left;
     $("left-cities").textContent = me.cities_left;
     $("left-devdeck").textContent = g.dev_deck_remaining;
     $("my-dev-count").textContent = me.unplayed_dev_cards;
   }
 
-  // 4. Action buttons state + clickable disabled state so mobile users can tap to inspect cost recipes
+  // 4. Action buttons state + Seafarers 3x2 grid toggle + disabled reason popovers
+  const buildSlotsEl = $("build-slots");
+  if (buildSlotsEl) buildSlotsEl.classList.toggle("seafarers-grid", isSeafarers);
+  const bottomDockEl = document.querySelector(".bottom-dock");
+  if (bottomDockEl) bottomDockEl.classList.toggle("seafarers-dock", isSeafarers);
+  $("btn-mode-ship")?.classList.toggle("hidden", !isSeafarers);
+  $("btn-mode-move-ship")?.classList.toggle("hidden", !isSeafarers);
+
   const isMain = la.is_active && g.phase === "MAIN";
   const canAfford = (cost) => me?.resources && Object.entries(cost).every(([k, v]) => (me.resources[k] || 0) >= v);
   const missingText = (cost) => {
@@ -1156,6 +1379,9 @@ function renderGame() {
     return lacks.length ? `资源不足，还缺：${lacks.join("、")}` : "资源不足";
   };
   const canRoad = isMain && (la.road_edges || []).length > 0;
+  const canShip = isMain && isSeafarers && (la.ship_edges || []).length > 0;
+  const movableShipKeys = Object.keys(la.movable_ship_edges || {});
+  const canMoveShip = isMain && isSeafarers && movableShipKeys.length > 0;
   const canSett = isMain && (la.settlement_vertices || []).length > 0;
   const canCity = isMain && (la.city_vertices || []).length > 0;
   const canDev = isMain && Boolean(la.can_buy_dev_card);
@@ -1165,11 +1391,19 @@ function renderGame() {
     : !canAfford(BUILD_COSTS.road)
       ? missingText(BUILD_COSTS.road)
       : (me?.roads_left <= 0 ? "道路棋子已用完" : "暂无合法修路位置");
+  const shipReason = !isMain
+    ? "需在自己主行动阶段操作"
+    : !canAfford(SHIP_COST)
+      ? missingText(SHIP_COST)
+      : ((me?.ships_left ?? 0) <= 0 ? "船只棋子已用完" : "暂无合法造船海域（需连接海岸村庄或开放船链，且避开海盗船）");
+  const moveShipReason = !isMain
+    ? "需在自己主行动阶段操作"
+    : "本回合无可移动的开放末端船（每回合限移 1 次，本回合新造船、闭合航线与海盗船海域禁移）";
   const settReason = !isMain
     ? "需在自己主行动阶段操作"
     : !canAfford(BUILD_COSTS.settlement)
       ? missingText(BUILD_COSTS.settlement)
-      : (me?.settlements_left <= 0 ? "村庄棋子已用完" : "暂无合法建村点（需连接己方道路且满足间隔 2 格规则）");
+      : (me?.settlements_left <= 0 ? "村庄棋子已用完" : (isSeafarers ? "暂无合法建村点（需连接己方道路或船只末端且满足间隔 2 格规则）" : "暂无合法建村点（需连接己方道路且满足间隔 2 格规则）"));
   const cityReason = !isMain
     ? "需在自己主行动阶段操作"
     : !canAfford(BUILD_COSTS.city)
@@ -1182,36 +1416,77 @@ function renderGame() {
       : "发展卡堆已空";
 
   appState.buildBtnMeta = {
-    road:       { enabled: canRoad, title: "修建道路 · 所需材料", cost: BUILD_COSTS.road,       reason: roadReason },
-    settlement: { enabled: canSett, title: "建造村庄 · 所需材料", cost: BUILD_COSTS.settlement, reason: settReason },
-    city:       { enabled: canCity, title: "升级城市 · 所需材料", cost: BUILD_COSTS.city,       reason: cityReason },
-    dev_card:   { enabled: canDev,  title: "购买发展卡 · 所需材料", cost: BUILD_COSTS.dev_card, reason: devReason },
+    road:       { enabled: canRoad,     title: "修建道路 · 所需材料", cost: BUILD_COSTS.road,       reason: roadReason },
+    ship:       { enabled: canShip,     title: "建造船只 · 所需材料", cost: SHIP_COST,              reason: shipReason },
+    move_ship:  { enabled: canMoveShip, title: "移动航线船只（免费）", cost: {},                    reason: moveShipReason },
+    settlement: { enabled: canSett,     title: "建造村庄 · 所需材料", cost: BUILD_COSTS.settlement, reason: settReason },
+    city:       { enabled: canCity,     title: "升级城市 · 所需材料", cost: BUILD_COSTS.city,       reason: cityReason },
+    dev_card:   { enabled: canDev,      title: "购买发展卡 · 所需材料", cost: BUILD_COSTS.dev_card, reason: devReason },
   };
 
   const btnMap = [
     ["btn-mode-road", canRoad, canRoad ? "点击在棋盘高亮处修建道路" : `${roadReason}（需 1砖 + 1木）`],
+    ["btn-mode-ship", canShip, canShip ? "点击在海域高亮处建造船只" : `${shipReason}（需 1木 + 1羊）`],
+    ["btn-mode-move-ship", canMoveShip, canMoveShip ? "点击选择可移动的末端船只（免费，每回合1次）" : moveShipReason],
     ["btn-mode-settlement", canSett, canSett ? "点击在棋盘高亮处建造村庄" : `${settReason}（需 1砖1木1羊1麦）`],
     ["btn-mode-city", canCity, canCity ? "点击在己方村庄升级为城市" : `${cityReason}（需 2麦 + 3矿）`],
     ["btn-buy-dev", canDev, canDev ? "购买 1 张发展卡" : `${devReason}（需 1羊1麦1矿）`],
   ];
   for (const [id, enabled, tip] of btnMap) {
     const b = $(id);
+    if (!b) continue;
     b.disabled = false;
     b.classList.toggle("is-disabled", !enabled);
     b.setAttribute("aria-disabled", String(!enabled));
     b.title = tip;
   }
 
-  ["road", "settlement", "city"].forEach((m) => {
-    $(`btn-mode-${m}`).classList.toggle("selected", appState.buildMode === m);
+  ["road", "ship", "move_ship", "settlement", "city"].forEach((m) => {
+    $(`btn-mode-${m}`)?.classList.toggle("selected", appState.buildMode === m);
   });
 
   $("btn-roll-dice").classList.toggle("hidden", !la.can_roll);
   $("btn-end-turn").classList.toggle("hidden", !la.can_end_turn);
 
-  // 5. Action Confirm Bar (Fig 5)
+  // 5. Action Confirm Bar (Fig 5) + Coastal Road/Ship Toggle + Two-Step Move Ship Controls
+  const isCoastalPhase = la.is_active && (
+    g.phase === "SETUP_ROUND_1_ROAD" ||
+    g.phase === "SETUP_ROUND_2_ROAD" ||
+    g.phase === "ROAD_BUILDING"
+  );
+  const showCoastalToggle = isCoastalPhase && (la.road_edges || []).length > 0 && (la.ship_edges || []).length > 0;
+  const isMoveStep2Waiting = appState.buildMode === "move_ship" && appState.moveShipFrom !== null && !appState.pendingConfirm;
+
+  const toggleEl = $("confirm-coastal-toggle");
+  if (toggleEl) {
+    toggleEl.classList.toggle("hidden", !showCoastalToggle);
+    $("btn-coastal-road")?.classList.toggle("active", appState.coastalChoice === "road");
+    $("btn-coastal-ship")?.classList.toggle("active", appState.coastalChoice === "ship");
+  }
+
+  const altBtn = $("btn-confirm-alt");
+  const yesBtn = $("btn-confirm-yes");
+  const noBtn = $("btn-confirm-no");
+
   if (appState.pendingConfirm) {
     $("confirm-text").textContent = appState.pendingConfirm.label;
+    altBtn?.classList.toggle("hidden", !appState.pendingConfirm.isMoveShip);
+    yesBtn?.classList.remove("hidden");
+    noBtn?.classList.remove("hidden");
+    $("confirm-bar").classList.remove("hidden");
+  } else if (isMoveStep2Waiting) {
+    $("confirm-text").textContent = "已选源船：请点击金色高亮的目标航线";
+    altBtn?.classList.remove("hidden");
+    yesBtn?.classList.add("hidden");
+    noBtn?.classList.remove("hidden");
+    $("confirm-bar").classList.remove("hidden");
+  } else if (showCoastalToggle) {
+    $("confirm-text").textContent = appState.coastalChoice === "ship"
+      ? "海岸边默认：放船只（点击棋盘高亮边）"
+      : "海岸边默认：放道路（点击棋盘高亮边）";
+    altBtn?.classList.add("hidden");
+    yesBtn?.classList.add("hidden");
+    noBtn?.classList.add("hidden");
     $("confirm-bar").classList.remove("hidden");
   } else {
     $("confirm-bar").classList.add("hidden");
@@ -1227,11 +1502,16 @@ function renderGame() {
     else renderChat(snap);
   }
 
-  // 8. Render SVG Board
-  boardView.render(g, {
-    activeTargets: targets,
-    pendingConfirm: appState.pendingConfirm,
-  });
+  // 8. Render SVG Board (pass gameSeq so fog reveals never rebuild the SVG!)
+  boardView.render(
+    g,
+    {
+      activeTargets: targets,
+      pendingConfirm: appState.pendingConfirm,
+      viewerId: snap.viewer_id,
+    },
+    appState.gameSeq
+  );
   if (rolledNewTotal !== null) {
     boardView.highlightProducingHexes(rolledNewTotal, g.robber_tile_id);
   }
@@ -1242,6 +1522,8 @@ function renderGame() {
     modals.openFinalScores(snap);
   } else if (g.phase === "DISCARD" && (la.must_discard_count || 0) > 0) {
     modals.openDiscard(snap);
+  } else if (g.phase === "GOLD_PICK" && (la.must_pick_gold_count || 0) > 0) {
+    modals.openGoldPick(snap);
   } else if (g.phase === "ROBBER_STEAL" && la.is_active) {
     modals.openSteal(snap);
   } else if (modals.isOpen("trade") && !modals.peeking) {
@@ -1249,6 +1531,8 @@ function renderGame() {
   } else if (modals.isOpen("dev") && !modals.peeking) {
     modals.renderDevCards(snap);
   } else if (modals.isOpen("discard") && (la.must_discard_count || 0) === 0) {
+    modals.close();
+  } else if (modals.isOpen("gold_pick") && (la.must_pick_gold_count || 0) === 0) {
     modals.close();
   }
 }
@@ -1309,7 +1593,6 @@ function renderStats(g) {
   const pane = $("pane-stats");
   if (!pane || !g) return;
 
-  // 1. Bank resource stock
   const isInf = Boolean(g.config?.infinite_bank);
   const bankCardsHtml = RESOURCES.map((r) => {
     const qty = isInf ? "∞" : (g.bank?.[r] ?? 0);
@@ -1323,7 +1606,6 @@ function renderStats(g) {
     `;
   }).join("");
 
-  // 2. Dice roll distribution (2..12) vs theoretical expected line
   const diceCounts = {};
   for (let n = 2; n <= 12; n++) diceCounts[n] = 0;
   let totalRolls = 0;
@@ -1336,7 +1618,13 @@ function renderStats(g) {
       diceCounts[ev.total] += 1;
       totalRolls += 1;
       if (playerStats[ev.player_id]) playerStats[ev.player_id].rolls += 1;
-    } else if (ev.type === "built_road" || ev.type === "built_settlement" || ev.type === "upgraded_city" || ev.type === "bought_dev_card") {
+    } else if (
+      ev.type === "built_road" ||
+      ev.type === "built_ship" ||
+      ev.type === "built_settlement" ||
+      ev.type === "upgraded_city" ||
+      ev.type === "bought_dev_card"
+    ) {
       if (playerStats[ev.player_id]) playerStats[ev.player_id].builds += 1;
     } else if (ev.type === "trade_completed") {
       if (playerStats[ev.initiator_id]) playerStats[ev.initiator_id].trades += 1;
@@ -1368,7 +1656,6 @@ function renderStats(g) {
     `;
   }).join("");
 
-  // 3. Per-player tempo stats
   const pRowsHtml = g.players.map((p) => {
     const st = playerStats[p.player_id] || { rolls: 0, builds: 0, trades: 0 };
     return `
@@ -1403,15 +1690,28 @@ function renderEventLog(g) {
     switch (ev.type) {
       case "dice_rolled": return `${nameOf(ev.player_id)} 掷出 ${ev.dice[0]}+${ev.dice[1]} = <strong>${ev.total}</strong>`;
       case "built_road": return `${nameOf(ev.player_id)} 修建了 1 条道路`;
+      case "built_ship": return `${nameOf(ev.player_id)} 建造了 1 艘船只 ⛵`;
+      case "moved_ship": return `${nameOf(ev.player_id)} 调整了 1 艘船只航线`;
       case "built_settlement": return `${nameOf(ev.player_id)} 建造了 1 座村庄`;
       case "upgraded_city": return `${nameOf(ev.player_id)} 升级了 1 座城市`;
       case "bought_dev_card": return `${nameOf(ev.player_id)} 购买了 1 张发展卡`;
-      case "played_dev_card": return `${nameOf(ev.player_id)} 打出了 ${esc(ev.card)}`;
+      case "played_dev_card": return `${nameOf(ev.player_id)} 打出了 ${esc(DEV_CARD_META[ev.card]?.label || ev.card)}`;
       case "bank_trade": return `${nameOf(ev.player_id)} 港口/银行兑换 (${ev.rate}:1)`;
       case "trade_completed": return `${nameOf(ev.initiator_id)} 与 ${nameOf(ev.counterparty_id)} 达成交易`;
       case "robber_moved": return `${nameOf(ev.player_id)} 移动了强盗`;
       case "robber_stole": return `${nameOf(ev.thief_id)} 抢走了 ${nameOf(ev.victim_id)} 1 张资源`;
-      case "longest_road_changed": return `最长道路转移给 ${ev.new_holder ? nameOf(ev.new_holder) : "公共区"}`;
+      case "pirate_moved": return `${nameOf(ev.player_id)} 移动了海盗船 🏴‍☠️`;
+      case "pirate_stole": return `${nameOf(ev.thief_id)} 用海盗船抢走了 ${nameOf(ev.victim_id)} 1 张资源`;
+      case "gold_picked": return `${nameOf(ev.player_id)} 从金河领取了 ${esc(formatBundle(ev.resources || {}))}`;
+      case "gold_skipped_empty_bank": return `${nameOf(ev.player_id)} 因银行耗尽跳过金河领牌`;
+      case "island_bonus_earned": return `${nameOf(ev.player_id)} 首次登陆外岛 #${ev.island_id}，获得 <strong>+${ev.vp || 2} 胜利分</strong> 🏝`;
+      case "fog_revealed": {
+        const tLbl = TERRAIN_LABELS[ev.terrain] || ev.terrain;
+        const numStr = ev.number ? `（${ev.number}）` : "";
+        const bonusStr = ev.bonus_resource ? `，获 1 ${RESOURCE_META[ev.bonus_resource]?.label || ev.bonus_resource}` : "";
+        return `${nameOf(ev.player_id)} 翻开迷雾：${esc(tLbl)}${numStr}${esc(bonusStr)} 🧭`;
+      }
+      case "longest_road_changed": return `${g.config?.is_seafarers ? "最长贸易路线" : "最长道路"}转移给 ${ev.new_holder ? nameOf(ev.new_holder) : "公共区"}`;
       case "largest_army_changed": return `最大军队转移给 ${nameOf(ev.new_holder)}`;
       case "game_over": return `${nameOf(ev.winner_id)} 达到 ${ev.total_vp} 分获胜！`;
       default: return `• ${esc(ev.type)}`;
@@ -1436,8 +1736,13 @@ $("tab-join").onclick = () => {
 };
 
 $("cfg-mode").onchange = () => {
-  const is1v1 = $("cfg-mode").value === "1v1_fast";
-  $("cfg-vp").value = is1v1 ? "15" : "10";
+  const mode = $("cfg-mode").value;
+  const is1v1 = mode === "1v1_fast";
+  if (mode === "1v1_fast") $("cfg-vp").value = "15";
+  else if (mode === "seafarers_shores") $("cfg-vp").value = "14";
+  else if (mode === "seafarers_fog") $("cfg-vp").value = "12";
+  else $("cfg-vp").value = "10";
+
   $("cfg-balanced-dice").checked = is1v1;
   $("cfg-friendly-robber").checked = is1v1;
   const aiSel = $("cfg-ai-count");
@@ -1542,18 +1847,22 @@ $("btn-leave-waiting").onclick = async () => {
 
 $("build-hint-popover").onclick = () => hideBuildHint();
 
-["road", "settlement", "city"].forEach((mode) => {
-  $(`btn-mode-${mode}`).onclick = () => {
+["road", "ship", "move_ship", "settlement", "city"].forEach((mode) => {
+  const btn = $(`btn-mode-${mode}`);
+  if (!btn) return;
+  btn.onclick = () => {
     if (!appState.buildBtnMeta[mode]?.enabled) {
       showBuildHint(mode);
       return;
     }
     hideBuildHint();
     appState.buildMode = appState.buildMode === mode ? null : mode;
+    appState.moveShipFrom = null;
     appState.pendingConfirm = null;
     renderGame();
   };
 });
+
 $("btn-buy-dev").onclick = () => {
   if (!appState.buildBtnMeta.dev_card?.enabled) {
     showBuildHint("dev_card");
@@ -1570,6 +1879,7 @@ if ($("dice-box")) {
 }
 $("btn-end-turn").onclick = () => {
   appState.buildMode = null;
+  appState.moveShipFrom = null;
   appState.pendingConfirm = null;
   sendAction("end_turn");
 };

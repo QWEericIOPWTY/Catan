@@ -263,6 +263,13 @@ function updateChatBadges() {
   }
 }
 
+function syncSideToolButtons() {
+  const open = !$("side-panel").classList.contains("hidden");
+  $("btn-toggle-log")?.classList.toggle("is-active", open && appState.sideTab === "log");
+  $("btn-toggle-stats")?.classList.toggle("is-active", open && appState.sideTab === "stats");
+  $("btn-toggle-chat")?.classList.toggle("is-active", open && appState.sideTab === "chat");
+}
+
 function setSideTab(tab) {
   appState.sideTab = tab;
   $("tab-side-log").classList.toggle("active", tab === "log");
@@ -271,6 +278,7 @@ function setSideTab(tab) {
   $("pane-log").classList.toggle("hidden", tab !== "log");
   $("pane-stats")?.classList.toggle("hidden", tab !== "stats");
   $("pane-chat").classList.toggle("hidden", tab !== "chat");
+  syncSideToolButtons();
   if (tab === "chat") {
     appState.unreadChat = 0;
     updateChatBadges();
@@ -965,6 +973,8 @@ function renderGame() {
     const isDiscarding = g.phase === "DISCARD" && g.pending_discards[p.player_id];
     const seat = seatMap[p.player_id] || {};
     const vpDisplay = p.player_id === snap.viewer_id ? p.total_vp : p.public_vp;
+    const hasArmy = g.largest_army?.holder === p.player_id;
+    const hasRoad = g.longest_road?.holder === p.player_id;
     const pColor = PLAYER_COLORS[p.color] || "#555";
     const initial = (p.name || "?").trim().slice(0, 1).toUpperCase();
     const rec = appState.recentPlayerHandDeltas[p.player_id];
@@ -986,8 +996,8 @@ function renderGame() {
         <div class="pstat-grid">
           <div class="pstat-cell ${handFlashCls}" title="资源手牌数">${HUD_SVG.bag}<span class="pstat-lbl">手牌</span><b>${p.hand_size}</b>${handDeltaPill}</div>
           <div class="pstat-cell" title="未打发展卡">${HUD_SVG.dev}<span class="pstat-lbl">发展卡</span><b>${p.unplayed_dev_cards}</b></div>
-          <div class="pstat-cell" title="已打骑士数">${HUD_SVG.knight}<span class="pstat-lbl">骑士</span><b>${p.knights_played}</b></div>
-          <div class="pstat-cell" title="最长道路">${HUD_SVG.road}<span class="pstat-lbl">道路</span><b>${p.longest_road_length}</b></div>
+          <div class="pstat-cell ${hasArmy ? "pstat-award-held" : ""}" title="${hasArmy ? "持有最大军队 +2分" : "已打骑士数"}">${HUD_SVG.knight}<span class="pstat-lbl">骑士</span><b>${p.knights_played}</b>${hasArmy ? `<b class="m-award-tag">+2</b>` : ""}</div>
+          <div class="pstat-cell ${hasRoad ? "pstat-award-held" : ""}" title="${hasRoad ? "持有最长道路 +2分" : "最长道路"}">${HUD_SVG.road}<span class="pstat-lbl">道路</span><b>${p.longest_road_length}</b>${hasRoad ? `<b class="m-award-tag">+2</b>` : ""}</div>
         </div>
         ${isHost && !seat.connected && !seat.is_ai ? `
           <div class="autopilot-chip">
@@ -1000,6 +1010,24 @@ function renderGame() {
       </div>
     `;
   }).join("");
+
+  const bankStrip = $("desktop-bank-strip");
+  if (bankStrip) {
+    const isInf = Boolean(g.config?.infinite_bank);
+    bankStrip.innerHTML = `
+      <div class="desktop-bank-head">
+        <span>🏦 银行库存</span>
+        <span class="desktop-bank-link">查看统计 ›</span>
+      </div>
+      <div class="desktop-bank-row">
+        ${RESOURCES.map((r) => {
+          const qty = isInf ? "∞" : (g.bank?.[r] ?? 0);
+          const low = !isInf && (g.bank?.[r] ?? 0) <= 4;
+          return `<span class="desktop-bank-item ${low ? "low" : ""}" title="${RESOURCE_META[r].label}银行余量：${qty}">${RESOURCE_META[r].svg}<b>${qty}</b></span>`;
+        }).join("")}
+      </div>
+    `;
+  }
 
   $("desktop-players-list").querySelectorAll("[data-auto-pid]").forEach((btn) => {
     btn.onclick = () => api.setAutopilot(
@@ -1541,11 +1569,14 @@ $("btn-open-dev").onclick = () => appState.room && modals.openDevCards(appState.
 $("btn-zoom-in").onclick = () => boardView.zoomIn();
 $("btn-zoom-out").onclick = () => boardView.zoomOut();
 $("btn-zoom-reset").onclick = () => boardView.resetView();
+const SOUND_SVG_ON = `<svg viewBox="0 0 24 24" class="tool-svg"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.5a9 9 0 0 1 0 13"/></svg>`;
+const SOUND_SVG_OFF = `<svg viewBox="0 0 24 24" class="tool-svg"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`;
+
 function renderSoundBtn() {
   const btn = $("btn-toggle-sound");
   if (!btn) return;
   const muted = soundFx.isMuted();
-  btn.textContent = muted ? "🔇" : "🔊";
+  btn.innerHTML = `${muted ? SOUND_SVG_OFF : SOUND_SVG_ON}<span class="btn-lbl">${muted ? "静音" : "音效"}</span>`;
   btn.classList.toggle("is-muted", muted);
   btn.title = muted ? "音效已静音（点击开启）" : "音效已开启（点击静音）";
 }
@@ -1559,22 +1590,25 @@ if ($("btn-toggle-sound")) {
   };
 }
 
-$("btn-toggle-log").onclick = () => {
+function toggleSideTab(tab) {
   const panel = $("side-panel");
-  const opening = panel.classList.contains("hidden") || appState.sideTab === "chat";
+  const opening = panel.classList.contains("hidden") || appState.sideTab !== tab;
   panel.classList.toggle("hidden", !opening);
-  if (opening) setSideTab(appState.sideTab === "stats" ? "stats" : "log");
-};
-$("btn-toggle-chat").onclick = () => {
-  const panel = $("side-panel");
-  const opening = panel.classList.contains("hidden") || appState.sideTab !== "chat";
-  panel.classList.toggle("hidden", !opening);
-  if (opening) setSideTab("chat");
-};
+  if (opening) setSideTab(tab);
+  else syncSideToolButtons();
+}
+
+$("btn-toggle-log").onclick = () => toggleSideTab("log");
+if ($("btn-toggle-stats")) $("btn-toggle-stats").onclick = () => toggleSideTab("stats");
+$("btn-toggle-chat").onclick = () => toggleSideTab("chat");
+if ($("desktop-bank-strip")) $("desktop-bank-strip").onclick = () => toggleSideTab("stats");
 $("tab-side-log").onclick = () => setSideTab("log");
 if ($("tab-side-stats")) $("tab-side-stats").onclick = () => setSideTab("stats");
 $("tab-side-chat").onclick = () => setSideTab("chat");
-$("btn-close-side").onclick = () => $("side-panel").classList.add("hidden");
+$("btn-close-side").onclick = () => {
+  $("side-panel").classList.add("hidden");
+  syncSideToolButtons();
+};
 
 $("chat-form").onsubmit = async (ev) => {
   ev.preventDefault();

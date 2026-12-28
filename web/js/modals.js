@@ -63,6 +63,9 @@ export class ModalManager {
       tab: defaultTab,
       give: { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 },
       want: { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 },
+      counterOfferId: null,
+      counterGive: { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 },
+      counterWant: { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 },
       bankGive: null,
       bankReceive: null,
     };
@@ -72,12 +75,61 @@ export class ModalManager {
     this.renderTrade(roomState);
   }
 
+  openCounterOffer(roomState, offerId) {
+    const g = roomState.game;
+    const me = g.players.find((p) => p.player_id === roomState.viewer_id);
+    const offer = (g.trade_offers || []).find((o) => o.offer_id === offerId && o.status === "open");
+    if (!me || !offer) {
+      this.actions.showToast("该报价已过期或结束");
+      return;
+    }
+    const cg = { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 };
+    const cw = { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 };
+    for (const r of RESOURCES) {
+      cg[r] = offer.give[r] || 0;
+      cw[r] = Math.min(me.resources[r] || 0, offer.want[r] || 0);
+    }
+    this.currentModal = {
+      type: "trade",
+      tab: "players",
+      give: { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 },
+      want: { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 },
+      counterOfferId: offerId,
+      counterGive: cg,
+      counterWant: cw,
+      bankGive: null,
+      bankReceive: null,
+    };
+    this.peeking = false;
+    this.resumeBtn.classList.add("hidden");
+    this.backdrop.classList.remove("hidden");
+    this.renderTrade(roomState);
+  }
+
+  _renderEditableTray(bundle, dataAttr) {
+    const chips = [];
+    for (const r of RESOURCES) {
+      const n = bundle[r] || 0;
+      if (n > 0) {
+        chips.push(
+          `<button type="button" class="trade-tray-chip" ${dataAttr}="${r}" title="点击减少 1 张">${RESOURCE_META[r].svg}<b>×${n}</b><span class="tray-minus">−</span></button>`
+        );
+      }
+    }
+    return chips.length ? chips.join("") : `<span class="muted-inline">无</span>`;
+  }
+
   renderTrade(roomState) {
     const g = roomState.game;
     const me = g.players.find((p) => p.player_id === roomState.viewer_id);
     if (!me) return;
     const st = this.currentModal;
     const isMyTurnMain = g.current_player_id === me.player_id && g.phase === "MAIN";
+    const openOffers = (g.trade_offers || []).filter((o) => o.status === "open");
+    const counterOffer = st.counterOfferId ? openOffers.find((o) => o.offer_id === st.counterOfferId) : null;
+    if (st.counterOfferId && !counterOffer) {
+      st.counterOfferId = null;
+    }
 
     let bodyHtml = `
       <div class="modal-header">
@@ -94,9 +146,52 @@ export class ModalManager {
     `;
 
     if (st.tab === "players") {
-      if (!isMyTurnMain) {
+      if (counterOffer) {
+        const initP = g.players.find((p) => p.player_id === counterOffer.initiator_id);
         bodyHtml += `
-          <div class="muted-tip">仅当前回合玩家可在主行动阶段发起报价。</div>
+          <div class="counter-box">
+            <div class="counter-head">
+              <span>向 <strong>${esc(initP?.name)}</strong> 提出还价 (${counterOffer.expires_in_sec}s)</span>
+              <button id="c-cancel" class="btn btn-ghost btn-sm" type="button">取消还价</button>
+            </div>
+            <div style="font-size:12px;font-weight:800;color:#6c5b43;">1. 要求对方给你（点击增加，点托盘减少）</div>
+            <div class="trade-grid">
+              ${RESOURCES.map((r) => `
+                <button class="trade-res-btn ${st.counterGive[r] > 0 ? "picked" : ""}" data-cgive="${r}">
+                  ${RESOURCE_META[r].svg}
+                  <div>${RESOURCE_META[r].label}</div>
+                  <div style="color:#0f6e62;">↓ +${st.counterGive[r]}</div>
+                </button>
+              `).join("")}
+            </div>
+            <div class="trade-tray"><span>对方给你：</span>${this._renderEditableTray(st.counterGive, "data-dec-cgive")}</div>
+
+            <div style="font-size:12px;font-weight:800;color:#6c5b43;margin-top:8px;">2. 你愿意给出（点击增加，点托盘减少）</div>
+            <div class="trade-tray"><span>你给出：</span>${this._renderEditableTray(st.counterWant, "data-dec-cwant")}</div>
+            <div class="trade-grid">
+              ${RESOURCES.map((r) => {
+                const cur = me.resources[r] || 0;
+                const after = cur - (st.counterWant[r] || 0) + (st.counterGive[r] || 0);
+                let preview = `${cur}`;
+                if (after > cur) preview = `${cur}<span class="delta-up">→${after}</span>`;
+                else if (after < cur) preview = `${cur}<span class="delta-down">→${after}</span>`;
+                return `
+                  <button class="trade-res-btn ${st.counterWant[r] > 0 ? "picked" : ""}" data-cwant="${r}" ${cur <= (st.counterWant[r] || 0) ? "disabled" : ""}>
+                    ${RESOURCE_META[r].svg}
+                    <div class="res-count">${preview}</div>
+                  </button>
+                `;
+              }).join("")}
+            </div>
+            <div style="display:flex;justify-content:center;gap:8px;margin-top:10px;">
+              <button id="c-reset" class="btn btn-ghost btn-sm" type="button">清空</button>
+              <button id="c-submit" class="btn btn-gold btn-hex-cta" type="button">发送还价 ⇅</button>
+            </div>
+          </div>
+        `;
+      } else if (!isMyTurnMain) {
+        bodyHtml += `
+          <div class="muted-tip">仅当前回合玩家可在主行动阶段发起报价；你可对收到的报价直接接受、拒绝或还价。</div>
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700;margin:8px 0;">
             <input id="t-mute-toggle" type="checkbox" ${me.trade_muted_this_turn ? "checked" : ""} />
             本回合自动拒绝所有报价（免打扰）
@@ -104,7 +199,7 @@ export class ModalManager {
         `;
       } else {
         bodyHtml += `
-          <div style="font-size:12px;font-weight:800;color:#6c5b43;">索要资源（Want ↓，点击增加）</div>
+          <div style="font-size:12px;font-weight:800;color:#6c5b43;">索要资源（Want ↓，点击增加，点托盘减 1）</div>
           <div class="trade-grid">
             ${RESOURCES.map((r) => `
               <button class="trade-res-btn ${st.want[r] > 0 ? "picked" : ""}" data-want="${r}">
@@ -114,7 +209,7 @@ export class ModalManager {
               </button>
             `).join("")}
           </div>
-          <div class="trade-tray"><span>索要：</span>${formatBundleHtml(st.want)}</div>
+          <div class="trade-tray"><span>索要：</span>${this._renderEditableTray(st.want, "data-dec-want")}</div>
 
           <div class="ornament-divider">◆</div>
 
@@ -125,8 +220,8 @@ export class ModalManager {
 
           <div class="ornament-divider">◆</div>
 
-          <div class="trade-tray"><span>给出：</span>${formatBundleHtml(st.give)}</div>
-          <div style="font-size:12px;font-weight:800;color:#6c5b43;margin-top:6px;">你的手牌（点击加入给出 ↑，实时预览变动）</div>
+          <div class="trade-tray"><span>给出：</span>${this._renderEditableTray(st.give, "data-dec-give")}</div>
+          <div style="font-size:12px;font-weight:800;color:#6c5b43;margin-top:6px;">你的手牌（点击加入给出 ↑，点托盘减 1）</div>
           <div class="trade-grid">
             ${RESOURCES.map((r) => {
               const cur = me.resources[r] || 0;
@@ -145,7 +240,6 @@ export class ModalManager {
         `;
       }
 
-      const openOffers = (g.trade_offers || []).filter((o) => o.status === "open");
       if (openOffers.length) {
         bodyHtml += `<div class="ornament-divider">◆</div><div style="font-size:13px;font-weight:800;">当前进行中的报价</div>`;
         for (const o of openOffers) {
@@ -172,6 +266,7 @@ export class ModalManager {
           } else {
             const myResp = o.responses[me.player_id];
             bodyHtml += `<button class="btn btn-teal btn-sm" data-resp-offer="${o.offer_id}" data-resp="accept" ${myResp === "accepted" ? "disabled" : ""}>接受</button>
+                         <button class="btn btn-gold btn-sm" data-start-counter="${o.offer_id}">${myResp === "countered" ? "修改还价" : "还价"}</button>
                          <button class="btn btn-crimson btn-sm" data-resp-offer="${o.offer_id}" data-resp="reject" ${myResp === "rejected" ? "disabled" : ""}>拒绝</button>`;
           }
           bodyHtml += `</div></div>`;
@@ -245,6 +340,76 @@ export class ModalManager {
         this.renderTrade(roomState);
       };
     });
+    this.box.querySelectorAll("[data-dec-want]").forEach((btn) => {
+      btn.onclick = () => {
+        const r = btn.dataset.decWant;
+        st.want[r] = Math.max(0, (st.want[r] || 0) - 1);
+        this.renderTrade(roomState);
+      };
+    });
+    this.box.querySelectorAll("[data-dec-give]").forEach((btn) => {
+      btn.onclick = () => {
+        const r = btn.dataset.decGive;
+        st.give[r] = Math.max(0, (st.give[r] || 0) - 1);
+        this.renderTrade(roomState);
+      };
+    });
+    this.box.querySelectorAll("[data-cgive]").forEach((btn) => {
+      btn.onclick = () => {
+        const r = btn.dataset.cgive;
+        st.counterWant[r] = 0;
+        st.counterGive[r] = (st.counterGive[r] || 0) + 1;
+        this.renderTrade(roomState);
+      };
+    });
+    this.box.querySelectorAll("[data-cwant]").forEach((btn) => {
+      btn.onclick = () => {
+        const r = btn.dataset.cwant;
+        st.counterGive[r] = 0;
+        st.counterWant[r] = Math.min(me.resources[r] || 0, (st.counterWant[r] || 0) + 1);
+        this.renderTrade(roomState);
+      };
+    });
+    this.box.querySelectorAll("[data-dec-cgive]").forEach((btn) => {
+      btn.onclick = () => {
+        const r = btn.dataset.decCgive;
+        st.counterGive[r] = Math.max(0, (st.counterGive[r] || 0) - 1);
+        this.renderTrade(roomState);
+      };
+    });
+    this.box.querySelectorAll("[data-dec-cwant]").forEach((btn) => {
+      btn.onclick = () => {
+        const r = btn.dataset.decCwant;
+        st.counterWant[r] = Math.max(0, (st.counterWant[r] || 0) - 1);
+        this.renderTrade(roomState);
+      };
+    });
+    const cCancel = this.box.querySelector("#c-cancel");
+    if (cCancel) {
+      cCancel.onclick = () => { st.counterOfferId = null; this.renderTrade(roomState); };
+    }
+    const cReset = this.box.querySelector("#c-reset");
+    if (cReset) {
+      cReset.onclick = () => {
+        for (const r of RESOURCES) { st.counterGive[r] = 0; st.counterWant[r] = 0; }
+        this.renderTrade(roomState);
+      };
+    }
+    const cSubmit = this.box.querySelector("#c-submit");
+    if (cSubmit) {
+      cSubmit.onclick = async () => {
+        const ok = await this.actions.sendAction("respond_trade", {
+          offer_id: st.counterOfferId,
+          response: "counter",
+          counter_give: st.counterGive,
+          counter_want: st.counterWant,
+        });
+        if (ok) {
+          st.counterOfferId = null;
+          this.actions.showToast("已发送还价报价");
+        }
+      };
+    }
     const resetBtn = this.box.querySelector("#t-reset");
     if (resetBtn) {
       resetBtn.onclick = () => {
@@ -275,6 +440,9 @@ export class ModalManager {
         offer_id: btn.dataset.respOffer,
         response: btn.dataset.resp,
       });
+    });
+    this.box.querySelectorAll("[data-start-counter]").forEach((btn) => {
+      btn.onclick = () => this.openCounterOffer(roomState, btn.dataset.startCounter);
     });
 
     this.box.querySelectorAll("[data-bgive]").forEach((btn) => {
@@ -556,11 +724,23 @@ export class ModalManager {
         <div>总分</div>
       </div>
       ${rowsHtml}
-      <div style="display:flex;gap:8px;margin-top:12px;">
+      ${(!roomState.is_spectator && roomState.viewer_id === roomState.host_player_id) ? `
+        <button id="fin-rematch" class="btn btn-gold btn-block" style="margin-top:12px;">🔄 原班人马再来一局</button>
+      ` : `<div class="muted-tip" style="margin-top:10px;">等待房主点击「再来一局」，或自行返回大厅</div>`}
+      <div style="display:flex;gap:8px;margin-top:8px;">
         <button id="fin-close" class="btn btn-parchment" style="flex:1;">查看棋盘</button>
         <button id="fin-lobby" class="btn btn-teal" style="flex:2;">返回大厅开新局</button>
       </div>
     `;
+    const rematchBtn = this.box.querySelector("#fin-rematch");
+    if (rematchBtn) {
+      rematchBtn.onclick = async () => {
+        rematchBtn.disabled = true;
+        const ok = await this.actions.rematch();
+        if (ok) this.close();
+        else rematchBtn.disabled = false;
+      };
+    }
     this.box.querySelector("#fin-close").onclick = () => this.close();
     this.box.querySelector("#fin-lobby").onclick = () => {
       this.close();

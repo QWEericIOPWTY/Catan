@@ -143,6 +143,7 @@ class Room:
         self._last_ai_step_at: float = 0.0
 
         self.opening_rolls: List[Dict[str, Any]] = []
+        self.game_seq: int = 0
         self.game: Optional[CatanGame] = None
         self._lock = threading.RLock()
         self._subscribers: Dict[str, List[queue.Queue]] = {}
@@ -483,6 +484,44 @@ class Room:
                 seed=seed,
                 player_colors=player_colors,
             )
+            self.game_seq += 1
+            self.status = "playing"
+            self.turn_started_at = time.time()
+            self._roll_wait_turn = -1
+            self._roll_reminder_sent = False
+            self.roll_reminder = None
+            self._bump()
+
+    def rematch(self, host_id: str, seed: Optional[int] = None) -> None:
+        """Start a fresh game with the same seats, colors, and room config after GAME_OVER (host only)."""
+        with self._lock:
+            if host_id != self.host_player_id:
+                raise RoomError("Only the host can start a rematch")
+            if self.status != "finished" and not (self.game is not None and self.game.phase == Phase.GAME_OVER):
+                raise RoomError("Rematch is only available after the current game finishes")
+            if self.config.mode == "1v1_fast" and len(self.seats) != 2:
+                raise RoomError("1v1_fast mode requires exactly 2 players")
+            if not (2 <= len(self.seats) <= 4):
+                raise RoomError("Need 2 to 4 players to start a rematch")
+
+            rng = random.Random(seed)
+            if self.first_player_id and any(s.player_id == self.first_player_id for s in self.seats):
+                idx = next(i for i, s in enumerate(self.seats) if s.player_id == self.first_player_id)
+                self.seats = self.seats[idx:] + self.seats[:idx]
+                self.opening_rolls = []
+            else:
+                ordered_seats, roll_history = _roll_opening_order(self.seats, rng)
+                self.seats = ordered_seats
+                self.opening_rolls = roll_history
+            players = [(s.player_id, s.name) for s in self.seats]
+            player_colors = {s.player_id: s.color for s in self.seats}
+            self.game = CatanGame(
+                players=players,
+                config=self.config,
+                seed=seed,
+                player_colors=player_colors,
+            )
+            self.game_seq += 1
             self.status = "playing"
             self.turn_started_at = time.time()
             self._roll_wait_turn = -1
@@ -746,6 +785,7 @@ class Room:
                 "room_code": self.room_code,
                 "status": self.status,
                 "version": self.version,
+                "game_seq": self.game_seq,
                 "host_player_id": self.host_player_id,
                 "first_player_id": self.first_player_id,
                 "available_colors": list(DEFAULT_PLAYER_COLORS),

@@ -174,7 +174,13 @@
     <main class="board-stage">
       <!-- Top-right floating parchment status + tactile SVG dice -->
       <div class="top-right-hud">
-        <div id="status-banner" class="status-banner parchment-card">准备中…</div>
+        <div class="status-banner-wrap">
+          <div id="status-banner" class="status-banner parchment-card">准备中…</div>
+          <div id="turn-timer-wrap" class="turn-timer-wrap hidden">
+            <div class="turn-timer-track"><div id="turn-timer-fill" class="turn-timer-fill"></div></div>
+            <span id="turn-timer-text" class="turn-timer-text">60s</span>
+          </div>
+        </div>
         <div class="dice-and-tools">
           <div id="dice-box" class="dice-box">
             <div id="die-1" class="die"></div>
@@ -190,13 +196,14 @@
             <button id="btn-zoom-reset" class="icon-btn" title="重置视角" aria-label="重置视角">
               <svg viewBox="0 0 24 24" class="tool-svg"><circle cx="12" cy="12" r="5"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
             </button>
-            <button id="btn-toggle-log" class="icon-btn" title="战报" aria-label="战报">
+            <button id="btn-toggle-log" class="icon-btn" title="战报与统计" aria-label="战报与统计">
               <svg viewBox="0 0 24 24" class="tool-svg"><line x1="5" y1="7" x2="19" y2="7"/><line x1="5" y1="12" x2="19" y2="12"/><line x1="5" y1="17" x2="15" y2="17"/></svg>
             </button>
             <button id="btn-toggle-chat" class="icon-btn icon-btn-chat" title="聊天" aria-label="聊天">
               <svg viewBox="0 0 24 24" class="tool-svg"><path d="M21 12a8 8 0 0 1-8 8H6l-3 2 1-4.5A8 8 0 1 1 21 12z"/></svg>
               <span id="chat-badge-btn" class="chat-badge hidden">0</span>
             </button>
+            <button id="btn-toggle-sound" class="icon-btn" title="音效开关" aria-label="音效开关"></button>
           </div>
         </div>
       </div>
@@ -252,6 +259,7 @@
         <div class="side-panel-header">
           <div class="side-tabs">
             <button id="tab-side-log" class="side-tab active" type="button">战报</button>
+            <button id="tab-side-stats" class="side-tab" type="button">统计</button>
             <button id="tab-side-chat" class="side-tab" type="button">
               聊天 <span id="chat-badge-tab" class="chat-badge hidden">0</span>
             </button>
@@ -259,6 +267,7 @@
           <button id="btn-close-side" class="close-x">✕</button>
         </div>
         <div id="pane-log" class="side-panel-body"></div>
+        <div id="pane-stats" class="side-panel-body hidden"></div>
         <div id="pane-chat" class="side-chat-pane hidden">
           <div id="chat-list" class="chat-list"></div>
           <form id="chat-form" class="chat-form">

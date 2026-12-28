@@ -318,6 +318,8 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
                     room.set_first_player(seat.player_id, body.get("player_id"))
                 elif sub == "start":
                     room.start_game(seat.player_id, seed=body.get("seed"))
+                elif sub == "rematch":
+                    room.rematch(seat.player_id, seed=body.get("seed"))
                 elif sub == "add_ai":
                     room.add_ai(seat.player_id, name=body.get("name"))
                 elif sub == "remove_ai":

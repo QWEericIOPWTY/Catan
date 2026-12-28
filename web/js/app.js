@@ -7,7 +7,8 @@ import { DEV_MODE, api, clearSession, loadSession, RealtimeClient, saveSession }
 import { BoardView } from "./board_svg.js";
 import { DEV_CARD_IMG, HUD_SVG, RESOURCE_CARD_IMG, renderDieSvg } from "./icons.js";
 import { ModalManager } from "./modals.js";
-import { BUILD_COSTS, DEV_CARD_META, PLAYER_COLORS, RESOURCE_META, RESOURCES, formatBundleHtml } from "./theme.js";
+import { soundFx } from "./sound.js";
+import { BUILD_COSTS, DEV_CARD_META, NUMBER_PIPS, PLAYER_COLORS, RESOURCE_META, RESOURCES, formatBundleHtml } from "./theme.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -28,9 +29,13 @@ const appState = {
   lastChatId: 0,
   chatInitialized: false,
   unreadChat: 0,
-  sideTab: "log",     // "log" | "chat"
+  sideTab: "log",     // "log" | "stats" | "chat"
   finalShown: false,
   buildBtnMeta: {},   // { road, settlement, city, dev_card: { enabled, title, cost, reason } }
+  gameSeq: 0,
+  lastActivePlayerId: null,
+  seenIncomingOfferIds: new Set(),
+  turnTimer: null,    // { totalSec, remAtSync, syncedAtMs }
 };
 
 let toastTimer = null;
@@ -113,8 +118,23 @@ async function sendAction(action, payload = {}) {
   }
 }
 
+async function handleRematch() {
+  if (!appState.session) return false;
+  try {
+    const res = await api.rematch(appState.session.room_code, appState.session.token);
+    modals.close();
+    if (res.state) onRoomState(res.state);
+    showToast("已开新局，祝你好运！");
+    return true;
+  } catch (err) {
+    showToast(err.message);
+    return false;
+  }
+}
+
 function returnToLobby() {
   realtime.disconnect();
+  stopTurnTimer();
   clearSession();
   boardView.reset();
   appState.session = null;
@@ -134,6 +154,9 @@ function returnToLobby() {
   appState.chatInitialized = false;
   appState.unreadChat = 0;
   appState.finalShown = false;
+  appState.gameSeq = 0;
+  appState.lastActivePlayerId = null;
+  appState.seenIncomingOfferIds.clear();
   updateChatBadges();
   showScreen("lobby");
   refreshOpenRooms();
@@ -143,7 +166,7 @@ const modals = new ModalManager(
   $("modal-backdrop"),
   $("modal-box"),
   $("btn-resume-modal"),
-  { sendAction, showToast, returnToLobby }
+  { sendAction, showToast, returnToLobby, rematch: handleRematch }
 );
 
 const boardView = new BoardView($("catan-svg"), $("board-viewport"), {
@@ -164,17 +187,42 @@ function showScreen(name) {
 }
 
 // ==================== BOARD PICK & FIG-5 CONFIRM BAR ====================
+function describeVertexYield(board, vid) {
+  if (!board) return "";
+  const v = board.vertices?.[vid] || (board.vertices || []).find((x) => x.id === vid);
+  if (!v) return "";
+  let totalPips = 0;
+  const tilesDesc = [];
+  for (const tid of (v.tile_ids || [])) {
+    const t = board.tiles?.[tid] || (board.tiles || []).find((x) => x.id === tid);
+    if (!t || !t.resource) continue;
+    const pips = NUMBER_PIPS[t.number] || 0;
+    totalPips += pips;
+    const rShort = RESOURCE_META[t.resource]?.label?.[0] || t.resource;
+    tilesDesc.push(`${rShort}${t.number || ""}`);
+  }
+  const parts = [];
+  if (totalPips > 0) parts.push(`${totalPips}点`);
+  if (tilesDesc.length) parts.push(tilesDesc.join("·"));
+  if (v.port_type) {
+    const pLabel = v.port_type === "3:1" ? "3:1港" : `${RESOURCE_META[v.port_type]?.label?.[0] || v.port_type}2:1港`;
+    parts.push(pLabel);
+  }
+  return parts.length ? `（${parts.join(" ｜ ")}）` : "";
+}
+
 function handleBoardPick(kind, id) {
   const g = appState.room?.game;
   if (!g) return;
 
   if (kind === "vertex") {
+    const yieldTip = describeVertexYield(g.board, id);
     if (g.phase === "SETUP_ROUND_1_SETTLEMENT" || g.phase === "SETUP_ROUND_2_SETTLEMENT") {
-      appState.pendingConfirm = { action: "place_setup_settlement", payload: { vertex_id: id }, targetId: id, label: "在此放置初始村庄？", cost: null };
+      appState.pendingConfirm = { action: "place_setup_settlement", payload: { vertex_id: id }, targetId: id, label: `放置初始村庄${yieldTip}`, cost: null };
     } else if (appState.buildMode === "settlement") {
-      appState.pendingConfirm = { action: "build_settlement", payload: { vertex_id: id }, targetId: id, label: "在此建造村庄？", cost: BUILD_COSTS.settlement };
+      appState.pendingConfirm = { action: "build_settlement", payload: { vertex_id: id }, targetId: id, label: `建造村庄${yieldTip}`, cost: BUILD_COSTS.settlement };
     } else if (appState.buildMode === "city") {
-      appState.pendingConfirm = { action: "upgrade_city", payload: { vertex_id: id }, targetId: id, label: "升级为城市？", cost: BUILD_COSTS.city };
+      appState.pendingConfirm = { action: "upgrade_city", payload: { vertex_id: id }, targetId: id, label: `升级城市${yieldTip}`, cost: BUILD_COSTS.city };
     }
   } else if (kind === "edge") {
     if (g.phase === "SETUP_ROUND_1_ROAD" || g.phase === "SETUP_ROUND_2_ROAD") {
@@ -218,13 +266,17 @@ function updateChatBadges() {
 function setSideTab(tab) {
   appState.sideTab = tab;
   $("tab-side-log").classList.toggle("active", tab === "log");
+  $("tab-side-stats")?.classList.toggle("active", tab === "stats");
   $("tab-side-chat").classList.toggle("active", tab === "chat");
   $("pane-log").classList.toggle("hidden", tab !== "log");
+  $("pane-stats")?.classList.toggle("hidden", tab !== "stats");
   $("pane-chat").classList.toggle("hidden", tab !== "chat");
   if (tab === "chat") {
     appState.unreadChat = 0;
     updateChatBadges();
     renderChat(appState.room);
+  } else if (tab === "stats" && appState.room?.game) {
+    renderStats(appState.room.game);
   } else if (appState.room?.game) {
     renderEventLog(appState.room.game);
   }
@@ -486,7 +538,13 @@ function consumeNewEvents(snap) {
         color: colorOf(e.new_holder),
         duration: 3600,
       });
+    } else if (e.type === "dice_rolled") {
+      if (e.total === 7) soundFx.playRobber();
+      else soundFx.playDice();
+    } else if (e.type === "built_road" || e.type === "built_settlement") {
+      soundFx.playBuild();
     } else if (e.type === "upgraded_city") {
+      soundFx.playBuild();
       enqueueSpotlight({
         img: "/assets/icons/city.webp",
         title: "🏰 城市落成（+2 胜利分）",
@@ -495,8 +553,10 @@ function consumeNewEvents(snap) {
         duration: 2400,
       });
     } else if (e.type === "trade_completed") {
+      soundFx.playTrade();
       showToast(`🤝 ${nameOf(e.initiator_id)} 与 ${nameOf(e.counterparty_id)} 完成了交易`);
     } else if (e.type === "game_over" && e.winner_id) {
+      soundFx.playWin();
       enqueueSpotlight({
         img: "/assets/icons/trophy.webp",
         title: `👑 ${nameOf(e.winner_id)} 赢得卡坦岛胜利！`,
@@ -514,6 +574,7 @@ function consumeNewEvents(snap) {
   if (snap.roll_reminder && snap.roll_reminder.id > appState.lastRollReminderId) {
     appState.lastRollReminderId = snap.roll_reminder.id;
     const isMe = snap.roll_reminder.player_id === snap.viewer_id;
+    if (isMe) soundFx.playTurn();
     showToast(isMe ? "⏰ 轮到你掷骰子啦！" : `⏰ 提醒 ${snap.roll_reminder.name} 掷骰子`);
   }
 }
@@ -571,17 +632,103 @@ async function refreshOpenRooms() {
   }
 }
 
+// ==================== TURN TIMER (TIMED ROOMS ONLY, VISIBILITY-GATED) ====================
+let turnTimerInterval = null;
+
+function stopTurnTimer() {
+  if (turnTimerInterval) {
+    clearInterval(turnTimerInterval);
+    turnTimerInterval = null;
+  }
+  appState.turnTimer = null;
+  const wrap = $("turn-timer-wrap");
+  if (wrap) wrap.classList.add("hidden");
+}
+
+function paintTurnTimer() {
+  const wrap = $("turn-timer-wrap");
+  const fill = $("turn-timer-fill");
+  const txt = $("turn-timer-text");
+  const t = appState.turnTimer;
+  if (!wrap || !fill || !txt || !t || t.totalSec <= 0) {
+    if (wrap) wrap.classList.add("hidden");
+    return;
+  }
+  const elapsed = (Date.now() - t.syncedAtMs) / 1000;
+  const rem = Math.max(0, Math.ceil(t.remAtSync - elapsed));
+  const pct = Math.max(0, Math.min(100, (rem / t.totalSec) * 100));
+  wrap.classList.remove("hidden");
+  fill.style.width = `${pct.toFixed(1)}%`;
+  fill.classList.toggle("warn", pct <= 40 && pct > 18);
+  fill.classList.toggle("danger", pct <= 18);
+  txt.textContent = `${rem}s`;
+}
+
+function syncTurnTimer(snap) {
+  const total = snap?.turn_timeout_sec || 0;
+  const rem = snap?.turn_remaining_sec;
+  const active = snap?.status === "playing" && snap?.game?.phase !== "GAME_OVER" && total > 0 && rem != null;
+  if (!active) {
+    stopTurnTimer();
+    return;
+  }
+  appState.turnTimer = { totalSec: total, remAtSync: rem, syncedAtMs: Date.now() };
+  paintTurnTimer();
+  if (!turnTimerInterval) {
+    turnTimerInterval = setInterval(() => {
+      if (document.visibilityState === "visible") paintTurnTimer();
+    }, 1000);
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && appState.turnTimer) paintTurnTimer();
+});
+
 // ==================== STATE UPDATES ====================
 function onRoomState(snap) {
+  const prevGameSeq = appState.gameSeq;
+  if (snap.game_seq && prevGameSeq && snap.game_seq !== prevGameSeq) {
+    // Host triggered a rematch: reset per-game UI state cleanly
+    boardView.reset();
+    modals.close();
+    appState.buildMode = null;
+    appState.pendingConfirm = null;
+    appState.lastDiceKey = null;
+    appState.prevResources = null;
+    appState.recentResDeltas = {};
+    appState.prevPlayerHands = null;
+    appState.recentPlayerHandDeltas = {};
+    appState.lastSeenEventSeq = null;
+    appState.lastRollReminderId = 0;
+    appState.finalShown = false;
+    appState.lastActivePlayerId = null;
+    appState.seenIncomingOfferIds.clear();
+  }
+  if (snap.game_seq) appState.gameSeq = snap.game_seq;
+
   appState.room = snap;
   syncChatAndEmotes(snap);
   if (snap.status === "lobby") {
+    stopTurnTimer();
     showScreen("waiting");
     renderWaitingRoom(snap);
   } else {
     showScreen("game");
     ensureGameStaticIcons();
+    const curPid = snap.game?.current_player_id || null;
+    if (
+      appState.lastActivePlayerId !== null &&
+      curPid !== appState.lastActivePlayerId &&
+      curPid === snap.viewer_id &&
+      !snap.is_spectator &&
+      snap.game?.phase !== "GAME_OVER"
+    ) {
+      soundFx.playTurn();
+    }
+    appState.lastActivePlayerId = curPid;
     consumeNewEvents(snap);
+    syncTurnTimer(snap);
     renderGame();
   }
 }
@@ -866,6 +1013,8 @@ function renderGame() {
   $("mobile-players-bar").innerHTML = g.players.map((p) => {
     const isAct = p.player_id === g.current_player_id;
     const vpDisplay = p.player_id === snap.viewer_id ? p.total_vp : p.public_vp;
+    const hasArmy = g.largest_army?.holder === p.player_id;
+    const hasRoad = g.longest_road?.holder === p.player_id;
     const rec = appState.recentPlayerHandDeltas[p.player_id];
     const activeRec = rec && rec.expiresAt > handNowMs ? rec : null;
     const freshDiff = freshHandDiffs[p.player_id] || 0;
@@ -882,8 +1031,8 @@ function renderGame() {
         </div>
         <div class="m-sub">
           <span>${HUD_SVG.bag}${p.hand_size}${mDeltaHtml}</span>
-          <span>${HUD_SVG.knight}${p.knights_played}</span>
-          <span>${HUD_SVG.road}${p.longest_road_length}</span>
+          <span class="${hasArmy ? "m-award-held" : ""}" title="${hasArmy ? "持有最大军队 +2分" : "已打骑士卡"}">${HUD_SVG.knight}${p.knights_played}${hasArmy ? `<b class="m-award-tag">+2</b>` : ""}</span>
+          <span class="${hasRoad ? "m-award-held" : ""}" title="${hasRoad ? "持有最长道路 +2分" : "最长连续道路"}">${HUD_SVG.road}${p.longest_road_length}${hasRoad ? `<b class="m-award-tag">+2</b>` : ""}</span>
         </div>
       </div>
     `;
@@ -1038,9 +1187,10 @@ function renderGame() {
   // 6. Incoming trade alert
   renderIncomingTradeAlert(snap);
 
-  // 7. Event log / Chat panel
+  // 7. Event log / Stats / Chat panel
   if (!$("side-panel").classList.contains("hidden")) {
     if (appState.sideTab === "log") renderEventLog(g);
+    else if (appState.sideTab === "stats") renderStats(g);
     else renderChat(snap);
   }
 
@@ -1077,6 +1227,15 @@ function renderIncomingTradeAlert(snap) {
   const pendingForMe = (g.trade_offers || []).filter(
     (o) => o.status === "open" && o.initiator_id !== myId && o.responses[myId] === "pending"
   );
+  let hasBrandNew = false;
+  for (const o of pendingForMe) {
+    if (!appState.seenIncomingOfferIds.has(o.offer_id)) {
+      appState.seenIncomingOfferIds.add(o.offer_id);
+      hasBrandNew = true;
+    }
+  }
+  if (hasBrandNew) soundFx.playTrade();
+
   if (!pendingForMe.length || modals.isOpen()) {
     box.classList.add("hidden");
     return;
@@ -1092,8 +1251,9 @@ function renderIncomingTradeAlert(snap) {
           <span style="margin:0 4px;">｜</span>
           <span>索要：</span>${formatBundleHtml(o.want)}
         </div>
-        <div style="display:flex;gap:6px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn btn-teal btn-sm" data-quick-resp="${o.offer_id}" data-r="accept">接受</button>
+          <button class="btn btn-gold btn-sm" data-quick-counter="${o.offer_id}">还价</button>
           <button class="btn btn-crimson btn-sm" data-quick-resp="${o.offer_id}" data-r="reject">拒绝</button>
           <button class="btn btn-ghost btn-sm" data-quick-mute="1">本回合免打扰</button>
         </div>
@@ -1104,9 +1264,104 @@ function renderIncomingTradeAlert(snap) {
   box.querySelectorAll("[data-quick-resp]").forEach((b) => {
     b.onclick = () => sendAction("respond_trade", { offer_id: b.dataset.quickResp, response: b.dataset.r });
   });
+  box.querySelectorAll("[data-quick-counter]").forEach((b) => {
+    b.onclick = () => modals.openCounterOffer(snap, b.dataset.quickCounter);
+  });
   box.querySelectorAll("[data-quick-mute]").forEach((b) => {
     b.onclick = () => sendAction("toggle_trade_mute", { muted: true });
   });
+}
+
+function renderStats(g) {
+  const pane = $("pane-stats");
+  if (!pane || !g) return;
+
+  // 1. Bank resource stock
+  const isInf = Boolean(g.config?.infinite_bank);
+  const bankCardsHtml = RESOURCES.map((r) => {
+    const qty = isInf ? "∞" : (g.bank?.[r] ?? 0);
+    const low = !isInf && (g.bank?.[r] ?? 0) <= 4;
+    return `
+      <div class="bank-stock-card ${low ? "low" : ""}" title="${RESOURCE_META[r].label}银行余量：${qty}">
+        ${RESOURCE_META[r].svg}
+        <span class="bank-stock-qty">${qty}</span>
+        <span class="bank-stock-lbl">${RESOURCE_META[r].label}</span>
+      </div>
+    `;
+  }).join("");
+
+  // 2. Dice roll distribution (2..12) vs theoretical expected line
+  const diceCounts = {};
+  for (let n = 2; n <= 12; n++) diceCounts[n] = 0;
+  let totalRolls = 0;
+  const playerStats = {};
+  for (const p of g.players) {
+    playerStats[p.player_id] = { rolls: 0, builds: 0, trades: 0 };
+  }
+  for (const ev of (g.event_log || [])) {
+    if (ev.type === "dice_rolled" && ev.total >= 2 && ev.total <= 12) {
+      diceCounts[ev.total] += 1;
+      totalRolls += 1;
+      if (playerStats[ev.player_id]) playerStats[ev.player_id].rolls += 1;
+    } else if (ev.type === "built_road" || ev.type === "built_settlement" || ev.type === "upgraded_city" || ev.type === "bought_dev_card") {
+      if (playerStats[ev.player_id]) playerStats[ev.player_id].builds += 1;
+    } else if (ev.type === "trade_completed") {
+      if (playerStats[ev.initiator_id]) playerStats[ev.initiator_id].trades += 1;
+      if (playerStats[ev.counterparty_id]) playerStats[ev.counterparty_id].trades += 1;
+    } else if (ev.type === "bank_trade") {
+      if (playerStats[ev.player_id]) playerStats[ev.player_id].trades += 1;
+    }
+  }
+
+  const expectedProb = { 2: 1/36, 3: 2/36, 4: 3/36, 5: 4/36, 6: 5/36, 7: 6/36, 8: 5/36, 9: 4/36, 10: 3/36, 11: 2/36, 12: 1/36 };
+  const maxVal = Math.max(1, ...Object.entries(diceCounts).map(([k, v]) => Math.max(v, totalRolls * expectedProb[k])));
+  const diceBarsHtml = Object.keys(diceCounts).map((k) => {
+    const n = Number(k);
+    const cnt = diceCounts[n];
+    const exp = totalRolls * expectedProb[n];
+    const hPct = Math.round((cnt / maxVal) * 100);
+    const expPct = Math.min(98, Math.round((exp / maxVal) * 100));
+    const hot = n === 6 || n === 8;
+    const fillCls = hot ? "hot" : (n === 7 ? "seven" : "");
+    return `
+      <div class="dice-bar-col" title="点数 ${n}：实际 ${cnt} 次 · 理论期望 ${exp.toFixed(1)} 次">
+        <span class="dice-bar-num">${cnt || ""}</span>
+        <div class="dice-bar-track">
+          <div class="dice-bar-fill ${fillCls}" style="height:${hPct}%;"></div>
+          ${totalRolls > 0 ? `<div class="dice-exp-mark" style="bottom:${expPct}%;"></div>` : ""}
+        </div>
+        <span class="dice-bar-lbl ${hot ? "hot" : ""}">${n}</span>
+      </div>
+    `;
+  }).join("");
+
+  // 3. Per-player tempo stats
+  const pRowsHtml = g.players.map((p) => {
+    const st = playerStats[p.player_id] || { rolls: 0, builds: 0, trades: 0 };
+    return `
+      <div class="pstats-row">
+        <span class="pstats-name"><span class="m-dot" style="background:${PLAYER_COLORS[p.color]};"></span>${esc(p.name)}</span>
+        <span title="掷骰次数">🎲${st.rolls}</span>
+        <span title="建造与买卡次数">🔨${st.builds}</span>
+        <span title="玩家与银行交易次数">🤝${st.trades}</span>
+      </div>
+    `;
+  }).join("");
+
+  pane.innerHTML = `
+    <div class="stats-section">
+      <div class="stats-title">🏦 银行资源库存${isInf ? "（无限模式）" : "（≤4 标红预警）"}</div>
+      <div class="bank-stock-grid">${bankCardsHtml}</div>
+    </div>
+    <div class="stats-section">
+      <div class="stats-title">🎲 骰子点数分布（共 ${totalRolls} 次 · 白线为理论期望）</div>
+      <div class="dice-chart">${diceBarsHtml}</div>
+    </div>
+    <div class="stats-section">
+      <div class="stats-title">📊 玩家节奏统计</div>
+      <div class="pstats-list">${pRowsHtml}</div>
+    </div>
+  `;
 }
 
 function renderEventLog(g) {
@@ -1286,11 +1541,29 @@ $("btn-open-dev").onclick = () => appState.room && modals.openDevCards(appState.
 $("btn-zoom-in").onclick = () => boardView.zoomIn();
 $("btn-zoom-out").onclick = () => boardView.zoomOut();
 $("btn-zoom-reset").onclick = () => boardView.resetView();
+function renderSoundBtn() {
+  const btn = $("btn-toggle-sound");
+  if (!btn) return;
+  const muted = soundFx.isMuted();
+  btn.textContent = muted ? "🔇" : "🔊";
+  btn.classList.toggle("is-muted", muted);
+  btn.title = muted ? "音效已静音（点击开启）" : "音效已开启（点击静音）";
+}
+renderSoundBtn();
+if ($("btn-toggle-sound")) {
+  $("btn-toggle-sound").onclick = () => {
+    const muted = soundFx.toggleMute();
+    renderSoundBtn();
+    if (!muted) soundFx.playTurn();
+    showToast(muted ? "🔇 已静音" : "🔊 已开启音效");
+  };
+}
+
 $("btn-toggle-log").onclick = () => {
   const panel = $("side-panel");
-  const opening = panel.classList.contains("hidden") || appState.sideTab !== "log";
+  const opening = panel.classList.contains("hidden") || appState.sideTab === "chat";
   panel.classList.toggle("hidden", !opening);
-  if (opening) setSideTab("log");
+  if (opening) setSideTab(appState.sideTab === "stats" ? "stats" : "log");
 };
 $("btn-toggle-chat").onclick = () => {
   const panel = $("side-panel");
@@ -1299,6 +1572,7 @@ $("btn-toggle-chat").onclick = () => {
   if (opening) setSideTab("chat");
 };
 $("tab-side-log").onclick = () => setSideTab("log");
+if ($("tab-side-stats")) $("tab-side-stats").onclick = () => setSideTab("stats");
 $("tab-side-chat").onclick = () => setSideTab("chat");
 $("btn-close-side").onclick = () => $("side-panel").classList.add("hidden");
 

@@ -2294,6 +2294,53 @@ html, body {
 .confirm-bar { max-width: min(92vw, 480px); }
 .confirm-text { white-space: normal; text-align: center; line-height: 1.35; }
 
+@media (min-width: 821px) {
+  .top-right-hud {
+    left: 16px;
+    right: 14px;
+    top: 12px;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-rows: auto auto;
+    column-gap: 12px;
+    row-gap: 8px;
+    align-items: start;
+  }
+  .top-right-hud .status-banner-wrap {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    pointer-events: auto;
+  }
+  .top-right-hud .dice-and-tools {
+    display: contents;
+  }
+  .top-right-hud .dice-box {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    justify-self: start;
+    align-self: start;
+    pointer-events: auto;
+  }
+  .top-right-hud .mini-tools {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+    pointer-events: auto;
+  }
+}
+
+.dice-box.can-roll {
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 14px;
+  background: rgba(244, 211, 126, 0.22);
+  box-shadow: 0 0 0 2px rgba(246, 220, 139, 0.85);
+}
+.dice-box.can-roll:hover {
+  transform: translateY(-1px) scale(1.03);
+}
+
 @media (min-width: 1024px) {
   .desktop-left-hud { overflow-y: auto; }
   .icon-btn-labeled {
@@ -2303,11 +2350,11 @@ html, body {
   }
   .icon-btn-labeled .btn-lbl { display: inline; }
   .side-panel {
-    top: 156px;
+    top: 126px;
     width: 344px;
-    max-height: calc(100% - 172px);
+    max-height: calc(100% - 142px);
   }
-  .robber-float-card { top: 156px; }
+  .robber-float-card { top: 126px; }
   .build-hint-popover { bottom: 148px; }
   .stats-title { font-size: 12.5px; }
   .bank-stock-qty { font-size: 14px; }

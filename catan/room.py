@@ -18,7 +18,12 @@ ALLOWED_EMOTES: Tuple[str, ...] = (
     "👍", "😂", "😱", "😡", "🔥", "🎉", "😭", "🤝", "🎲", "👑", "💀", "🤔",
 )
 ROLL_REMINDER_SEC: float = 30.0
-AI_STEP_INTERVAL_SEC: float = 0.75
+AI_STEP_INTERVAL_SEC: float = 1.4
+AI_SETUP_STEP_INTERVAL_SEC: float = 0.95
+AI_POST_ROLL_PAUSE_SEC: float = 2.0
+AI_POST_EVENT_PAUSE_SEC: float = 2.5
+AI_POST_TURN_PAUSE_SEC: float = 1.6
+AI_AFTER_HUMAN_PAUSE_SEC: float = 0.85
 AI_NAMES: Tuple[str, ...] = ("电脑小红", "电脑小蓝", "电脑小绿", "电脑小紫")
 
 
@@ -141,6 +146,7 @@ class Room:
         self._roll_reminder_seq: int = 0
         self.roll_reminder: Optional[Dict[str, Any]] = None
         self._last_ai_step_at: float = 0.0
+        self._next_ai_step_at: float = 0.0
 
         self.opening_rolls: List[Dict[str, Any]] = []
         self.game_seq: int = 0
@@ -527,6 +533,7 @@ class Room:
             self._roll_wait_turn = -1
             self._roll_reminder_sent = False
             self.roll_reminder = None
+            self._next_ai_step_at = 0.0
             self._bump()
 
     def handle_action(
@@ -609,6 +616,7 @@ class Room:
                 self.roll_reminder = None
             if g.phase == Phase.GAME_OVER:
                 self.status = "finished"
+            self._next_ai_step_at = max(self._next_ai_step_at, now_ts + AI_AFTER_HUMAN_PAUSE_SEC)
             self._bump(now_ts)
 
     def handle_dev_action(self, player_id: str, kind: str) -> None:
@@ -746,12 +754,39 @@ class Room:
             if self._sync_roll_reminder(now_ts):
                 changed = True
 
-            # Heuristic AI seats (paced naturally so humans can watch each move)
+            # Heuristic AI seats (paced with action-aware pauses so humans never miss moves)
             ai_ids = {s.player_id for s in self.seats if s.is_ai}
-            if ai_ids and (now_ts - self._last_ai_step_at) >= AI_STEP_INTERVAL_SEC:
+            if ai_ids and now_ts >= self._next_ai_step_at:
                 prev_turn = self.game.turn_number
+                prev_phase = self.game.phase
+                prev_log_len = len(self.game.event_log)
                 if run_ai_step(self.game, ai_ids, now_ts):
                     self._last_ai_step_at = now_ts
+                    new_events = self.game.event_log[prev_log_len:]
+                    new_types = {e.get("type") for e in new_events}
+                    is_setup = prev_phase in (
+                        Phase.SETUP_ROUND_1_SETTLEMENT,
+                        Phase.SETUP_ROUND_1_ROAD,
+                        Phase.SETUP_ROUND_2_SETTLEMENT,
+                        Phase.SETUP_ROUND_2_ROAD,
+                    )
+                    if is_setup:
+                        pause = AI_SETUP_STEP_INTERVAL_SEC
+                    elif new_types & {
+                        "played_dev_card",
+                        "robber_moved",
+                        "robber_stole",
+                        "longest_road_changed",
+                        "largest_army_changed",
+                    }:
+                        pause = AI_POST_EVENT_PAUSE_SEC
+                    elif "dice_rolled" in new_types:
+                        pause = AI_POST_ROLL_PAUSE_SEC
+                    elif self.game.turn_number != prev_turn:
+                        pause = AI_POST_TURN_PAUSE_SEC
+                    else:
+                        pause = AI_STEP_INTERVAL_SEC
+                    self._next_ai_step_at = now_ts + pause
                     if self.game.turn_number != prev_turn:
                         self.turn_started_at = now_ts
                     if self.game.phase == Phase.GAME_OVER:

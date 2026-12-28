@@ -949,6 +949,11 @@ function renderGame() {
     $("die-1").innerHTML = renderDieSvg("?", "red");
     $("die-2").innerHTML = renderDieSvg("?", "yellow");
   }
+  const diceBox = $("dice-box");
+  if (diceBox) {
+    diceBox.classList.toggle("can-roll", Boolean(la.can_roll));
+    diceBox.title = la.can_roll ? "点击直接掷骰子" : "最近一次掷骰结果";
+  }
 
   // 2. Desktop Left Player Cards HUD + Mobile Top Bar (with +N/-N hand delta highlights)
   const seatMap = Object.fromEntries(snap.seats.map((s) => [s.player_id, s]));
@@ -1558,6 +1563,11 @@ $("btn-buy-dev").onclick = () => {
   sendAction("buy_dev_card");
 };
 $("btn-roll-dice").onclick = () => sendAction("roll_dice");
+if ($("dice-box")) {
+  $("dice-box").onclick = () => {
+    if (appState.room?.game?.legal_actions?.can_roll) sendAction("roll_dice");
+  };
+}
 $("btn-end-turn").onclick = () => {
   appState.buildMode = null;
   appState.pendingConfirm = null;

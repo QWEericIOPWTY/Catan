@@ -1442,7 +1442,7 @@ function renderGame() {
   }
 
   ["road", "ship", "move_ship", "settlement", "city"].forEach((m) => {
-    $(`btn-mode-${m}`)?.classList.toggle("selected", appState.buildMode === m);
+    $(`btn-mode-${m.replaceAll("_", "-")}`)?.classList.toggle("selected", appState.buildMode === m);
   });
 
   $("btn-roll-dice").classList.toggle("hidden", !la.can_roll);
@@ -1848,7 +1848,7 @@ $("btn-leave-waiting").onclick = async () => {
 $("build-hint-popover").onclick = () => hideBuildHint();
 
 ["road", "ship", "move_ship", "settlement", "city"].forEach((mode) => {
-  const btn = $(`btn-mode-${mode}`);
+  const btn = $(`btn-mode-${mode.replaceAll("_", "-")}`);
   if (!btn) return;
   btn.onclick = () => {
     if (!appState.buildBtnMeta[mode]?.enabled) {

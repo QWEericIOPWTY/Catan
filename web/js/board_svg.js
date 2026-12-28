@@ -455,65 +455,7 @@ export class BoardView {
       return;
     }
 
-    if (tile.terrain === "gold") {
-      // Rich vector Gold River hex: warm lush banks + winding sparkling golden river
-      el(
-        "polygon",
-        {
-          points: pts,
-          fill: "url(#terra-gold)",
-          stroke: "rgba(255,240,175,0.72)",
-          "stroke-width": 0.032,
-        },
-        g
-      );
-      // Warm-green riverbank accents on opposite corners
-      el(
-        "path",
-        {
-          d: `M ${(tile.x - 0.78).toFixed(3)} ${(tile.y - 0.20).toFixed(3)} Q ${(tile.x - 0.25).toFixed(3)} ${(tile.y - 0.45).toFixed(3)} ${(tile.x + 0.15).toFixed(3)} ${(tile.y - 0.82).toFixed(3)} L ${(tile.x - 0.80).toFixed(3)} ${(tile.y - 0.44).toFixed(3)} Z`,
-          fill: "rgba(98, 148, 66, 0.58)",
-        },
-        g
-      );
-      el(
-        "path",
-        {
-          d: `M ${(tile.x + 0.78).toFixed(3)} ${(tile.y + 0.18).toFixed(3)} Q ${(tile.x + 0.28).toFixed(3)} ${(tile.y + 0.48).toFixed(3)} ${(tile.x - 0.18).toFixed(3)} ${(tile.y + 0.82).toFixed(3)} L ${(tile.x + 0.80).toFixed(3)} ${(tile.y + 0.44).toFixed(3)} Z`,
-          fill: "rgba(98, 148, 66, 0.58)",
-        },
-        g
-      );
-      // Winding river channel
-      el(
-        "path",
-        {
-          d: `M ${(tile.x - 0.58).toFixed(3)} ${(tile.y + 0.54).toFixed(3)} C ${(tile.x - 0.26).toFixed(3)} ${(tile.y + 0.12).toFixed(3)} ${(tile.x + 0.26).toFixed(3)} ${(tile.y - 0.12).toFixed(3)} ${(tile.x + 0.58).toFixed(3)} ${(tile.y - 0.54).toFixed(3)}`,
-          fill: "none",
-          stroke: "#fef3a6",
-          "stroke-width": 0.24,
-          "stroke-linecap": "round",
-          opacity: 0.78,
-        },
-        g
-      );
-      el(
-        "path",
-        {
-          d: `M ${(tile.x - 0.54).toFixed(3)} ${(tile.y + 0.50).toFixed(3)} C ${(tile.x - 0.24).toFixed(3)} ${(tile.y + 0.10).toFixed(3)} ${(tile.x + 0.24).toFixed(3)} ${(tile.y - 0.10).toFixed(3)} ${(tile.x + 0.54).toFixed(3)} ${(tile.y - 0.50).toFixed(3)}`,
-          fill: "none",
-          stroke: "#38a3d1",
-          "stroke-width": 0.11,
-          "stroke-linecap": "round",
-          opacity: 0.52,
-        },
-        g
-      );
-      el("polygon", { points: pts, class: "hex-shine", "data-hex": tile.id }, g);
-      return;
-    }
-
-    // Standard land terrain (forest / hills / pasture / fields / mountains / desert)
+    // Standard land terrain (forest / hills / pasture / fields / mountains / desert / gold)
     el("polygon", { points: pts, class: "hex-fallback", fill: `url(#terra-${tile.terrain})` }, g);
     el(
       "image",
@@ -547,6 +489,9 @@ export class BoardView {
     // Preload base white piece models
     getTintImage("/assets/opt/piece-settlement-white.webp");
     getTintImage("/assets/opt/piece-city-white.webp");
+    if (this.isMultiIsland) {
+      getTintImage("/assets/opt/piece-ship-white.webp");
+    }
 
     const xs = [...boardData.vertices.map((v) => v.x), ...boardData.ports.map((p) => p.x)];
     const ys = [...boardData.vertices.map((v) => v.y), ...boardData.ports.map((p) => p.y)];
@@ -803,41 +748,21 @@ export class BoardView {
       this.robberEl
     );
 
-    // 5. Seafarers Pirate Ship vector piece (pure SVG, hidden when pirate_tile_id === null)
+    // 5. Seafarers Pirate Ship hand-painted WebP figurine (hidden when pirate_tile_id === null)
     this.pirateEl = el("g", { id: "pirate-piece", style: "display:none;" }, this.layers.robber);
-    el("ellipse", { cx: 0, cy: 0.21, rx: 0.30, ry: 0.095, fill: "rgba(0,0,0,0.36)" }, this.pirateEl);
-    // Dark wooden hull
+    el("ellipse", { cx: 0, cy: 0.24, rx: 0.30, ry: 0.095, fill: "rgba(0,0,0,0.34)" }, this.pirateEl);
     el(
-      "path",
+      "image",
       {
-        d: "M -0.32 0.08 L -0.22 0.21 L 0.22 0.21 L 0.33 0.06 L 0.18 0.09 L -0.18 0.09 Z",
-        fill: "#2c1d13",
-        stroke: "#f6e7c1",
-        "stroke-width": 0.028,
-        "stroke-linejoin": "round",
+        href: "/assets/opt/pirate.webp",
+        x: "-0.42",
+        y: "-0.46",
+        width: "0.84",
+        height: "0.84",
+        class: "hex-img",
       },
       this.pirateEl
     );
-    // Mast
-    el("line", { x1: 0, y1: 0.08, x2: 0, y2: -0.36, stroke: "#d9b98b", "stroke-width": 0.036, "stroke-linecap": "round" }, this.pirateEl);
-    // Black billowing sail
-    el(
-      "path",
-      {
-        d: "M -0.02 -0.32 Q 0.28 -0.16 0.22 0.04 L -0.22 0.04 Q -0.16 -0.16 -0.02 -0.32 Z",
-        fill: "#181d24",
-        stroke: "#e2e8f0",
-        "stroke-width": 0.025,
-        "stroke-linejoin": "round",
-      },
-      this.pirateEl
-    );
-    // Crisp white cross/emblem on sail
-    el("circle", { cx: 0.02, cy: -0.11, r: 0.055, fill: "#f8fafc" }, this.pirateEl);
-    el("line", { x1: -0.05, y1: -0.03, x2: 0.09, y2: 0.01, stroke: "#f8fafc", "stroke-width": 0.022, "stroke-linecap": "round" }, this.pirateEl);
-    el("line", { x1: 0.09, y1: -0.03, x2: -0.05, y2: 0.01, stroke: "#f8fafc", "stroke-width": 0.022, "stroke-linecap": "round" }, this.pirateEl);
-    // Red pennant at mast top
-    el("polygon", { points: "0,-0.36 0.16,-0.32 0,-0.28", fill: "#dc2626" }, this.pirateEl);
 
     this._playBoardIntro();
   }
@@ -1099,7 +1024,7 @@ export class BoardView {
       this.roadEls.set(eid, { el: g });
     }
 
-    // 2. Ships: pure SVG vector sailboats rotated along edge midpoint & angle
+    // 2. Ships: Canvas-multiply tinted tabletop sailboat figurine (matching settlement/city style) + edge wake line
     for (const [eid, rec] of [...this.shipEls]) {
       if (ships[eid] !== rec.owner) {
         rec.el.remove();
@@ -1107,77 +1032,62 @@ export class BoardView {
       }
     }
     for (const [eid, owner] of Object.entries(ships)) {
-      if (this.shipEls.has(eid)) continue;
+      const existing = this.shipEls.get(eid);
+      if (existing && existing.owner === owner && !existing.pending) continue;
+      if (existing) existing.el.remove();
+
       const edge = board.edges[Number(eid)];
       if (!edge) continue;
       const v1 = board.vertices[edge.vertex_ids[0]];
       const v2 = board.vertices[edge.vertex_ids[1]];
       const mx = (v1.x + v2.x) / 2;
       const my = (v1.y + v2.y) / 2;
-      let deg = (Math.atan2(v2.y - v1.y, v2.x - v1.x) * 180) / Math.PI;
-      if (deg > 90) deg -= 180;
-      if (deg < -90) deg += 180;
       const color = colorByPlayer[owner] || "#333";
 
-      const g = el(
-        "g",
-        {
-          class: "ship-piece road-pop",
-          transform: `translate(${mx.toFixed(4)}, ${my.toFixed(4)}) rotate(${deg.toFixed(1)})`,
-        },
-        this.layers.ships
-      );
-      // Subtle sea wake line along edge
+      const g = el("g", { class: existing ? "ship-piece" : "ship-piece road-pop" }, this.layers.ships);
+      // Crisp colored sea-route wake line along the edge so shipping route connectivity is unmistakable
       el(
         "line",
         {
-          x1: -0.34,
-          y1: 0.04,
-          x2: 0.34,
-          y2: 0.04,
-          stroke: "rgba(255,255,255,0.42)",
-          "stroke-width": 0.04,
-          "stroke-linecap": "round",
-        },
-        g
-      );
-      // Boat hull
-      el(
-        "path",
-        {
-          d: "M -0.27 -0.01 L -0.18 0.10 L 0.18 0.10 L 0.27 -0.01 Z",
-          fill: color,
-          stroke: "#fffdf7",
-          "stroke-width": 0.032,
-          "stroke-linejoin": "round",
-        },
-        g
-      );
-      // Triangular sail
-      el(
-        "path",
-        {
-          d: "M -0.02 -0.02 L -0.02 -0.27 L 0.19 -0.05 Z",
-          fill: "#fffdf7",
+          x1: (v1.x + (v2.x - v1.x) * 0.12).toFixed(4),
+          y1: (v1.y + (v2.y - v1.y) * 0.12).toFixed(4),
+          x2: (v1.x + (v2.x - v1.x) * 0.88).toFixed(4),
+          y2: (v1.y + (v2.y - v1.y) * 0.88).toFixed(4),
           stroke: color,
-          "stroke-width": 0.025,
-          "stroke-linejoin": "round",
+          "stroke-width": 0.055,
+          "stroke-dasharray": "0.10 0.08",
+          "stroke-linecap": "round",
+          opacity: 0.72,
         },
         g
       );
-      // Secondary jib sail
-      el(
-        "path",
-        {
-          d: "M -0.05 -0.02 L -0.05 -0.21 L -0.19 -0.04 Z",
-          fill: color,
-          stroke: "#fffdf7",
-          "stroke-width": 0.02,
-          "stroke-linejoin": "round",
-        },
-        g
-      );
-      this.shipEls.set(eid, { el: g, owner });
+
+      const tinted = this._tintedPiece("/assets/opt/piece-ship-white.webp", color);
+      let pending = false;
+      if (tinted) {
+        const w = 0.62;
+        el(
+          "image",
+          {
+            href: tinted,
+            x: (mx - w / 2).toFixed(4),
+            y: (my - w * 0.58).toFixed(4),
+            width: w,
+            height: w,
+            class: "piece-img",
+          },
+          g
+        );
+      } else {
+        let deg = (Math.atan2(v2.y - v1.y, v2.x - v1.x) * 180) / Math.PI;
+        if (deg > 90) deg -= 180;
+        if (deg < -90) deg += 180;
+        const fg = el("g", { transform: `translate(${mx.toFixed(4)}, ${my.toFixed(4)}) rotate(${deg.toFixed(1)})` }, g);
+        el("path", { d: "M -0.25 0 L -0.16 0.10 L 0.16 0.10 L 0.25 0 Z", fill: color, stroke: "#fffdf7", "stroke-width": 0.03 }, fg);
+        el("path", { d: "M -0.02 -0.02 L -0.02 -0.25 L 0.18 -0.05 Z", fill: "#fffdf7", stroke: color, "stroke-width": 0.024 }, fg);
+        pending = true;
+      }
+      this.shipEls.set(eid, { el: g, owner, pending });
     }
 
     // 3. Clean white junction hub circles ONLY where 2+ ROADS meet at an unbuilt vertex (never for ships)

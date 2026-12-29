@@ -10,8 +10,11 @@ import mimetypes
 import os
 from pathlib import Path
 import queue
+import re
+import sys
 import threading
 import time
+import traceback
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
@@ -19,38 +22,64 @@ from catan.room import RoomError, RoomManager
 from catan.rules import GameError
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+MAX_GLOBAL_SSE = 200
 
 
 class CatanHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, server_address: Tuple[str, int], room_manager: Optional[RoomManager] = None) -> None:
+    def __init__(
+        self,
+        server_address: Tuple[str, int],
+        room_manager: Optional[RoomManager] = None,
+        dev_mode: bool = False,
+    ) -> None:
         super().__init__(server_address, CatanRequestHandler)
-        self.room_manager = room_manager or RoomManager()
+        self.room_manager = room_manager or RoomManager(dev_mode=dev_mode)
+        self.dev_mode: bool = self.room_manager.dev_mode
+        self._sse_lock = threading.Lock()
+        self._active_sse: int = 0
         self._stop_event = threading.Event()
         self._watchdog = threading.Thread(target=self._run_watchdog, daemon=True)
         self._watchdog.start()
+
+    def _try_acquire_sse(self) -> bool:
+        with self._sse_lock:
+            if self._active_sse >= MAX_GLOBAL_SSE:
+                return False
+            self._active_sse += 1
+            return True
+
+    def _release_sse(self) -> None:
+        with self._sse_lock:
+            self._active_sse = max(0, self._active_sse - 1)
 
     def _run_watchdog(self) -> None:
         while not self._stop_event.wait(0.5):
             try:
                 self.room_manager.tick_all()
             except Exception:
-                pass
+                traceback.print_exc(file=sys.stderr)
 
     def server_close(self) -> None:
         self._stop_event.set()
+        self.room_manager.close_all_streams()
         super().server_close()
 
 
 class CatanRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 30.0
 
     def log_message(self, format: str, *args: Any) -> None:
         if os.environ.get("CATAN_QUIET_LOGS") == "1":
             return
-        super().log_message(format, *args)
+        safe_args = tuple(
+            re.sub(r"([?&]token=)[^&\s]+", r"\1[REDACTED]", str(a)) if isinstance(a, str) else a
+            for a in args
+        )
+        super().log_message(format, *safe_args)
 
     # ------------------------------------------------------------------
     # Helpers
@@ -153,7 +182,7 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
             except ValueError:
                 since_ver, wait_sec = -1, 0.0
             if room.version <= since_ver and wait_sec > 0:
-                q = room.subscribe(principal_id)
+                q = room.subscribe(principal_id, track_presence=False)
                 try:
                     if room.version <= since_ver:
                         try:
@@ -161,7 +190,7 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
                         except queue.Empty:
                             pass
                 finally:
-                    room.unsubscribe(principal_id, q)
+                    room.unsubscribe(principal_id, q, track_presence=False)
 
         self._send_json(
             HTTPStatus.OK,
@@ -173,18 +202,29 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
         token = self._extract_token(query)
         principal_id, is_spec, _name, _color = room.authenticate_any(token)
 
+        srv: CatanHTTPServer = self.server  # type: ignore[assignment]
+        if not srv._try_acquire_sse():
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "Too many active streams"})
+            return
+
+        self.close_connection = True
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "keep-alive")
+        self.send_header("Connection", "close")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
+
+        try:
+            self.connection.settimeout(10.0)
+        except OSError:
+            pass
 
         q = room.subscribe(principal_id)
         try:
             # Push initial snapshot immediately upon connect
             last_sent = -1
-            while True:
+            while not srv._stop_event.is_set():
                 if room.version != last_sent:
                     snapshot = room.project_for(principal_id, is_spectator=is_spec)
                     last_sent = snapshot["version"]
@@ -192,15 +232,20 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
                     self.wfile.write(msg.encode("utf-8"))
                     self.wfile.flush()
                 try:
-                    q.get(timeout=15.0)
+                    item = q.get(timeout=15.0)
+                    if item is None:
+                        break
                 except queue.Empty:
+                    if srv._stop_event.is_set():
+                        break
                     # Heartbeat comment keeps Render/proxy connections alive
                     self.wfile.write(b": keepalive\n\n")
                     self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
             pass
         finally:
             room.unsubscribe(principal_id, q)
+            srv._release_sse()
 
     def _serve_static(self, path: str) -> None:
         rel = "index.html" if path in ("", "/") else path.lstrip("/")
@@ -302,6 +347,10 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
                         room.push_emote(principal_id, is_spec, str(body.get("emote") or ""))
                     elif sub == "leave":
                         room.leave(principal_id)
+                        state_out = room.project_for(principal_id, is_spectator=is_spec)
+                        self.room_manager.remove_if_empty_lobby(room.room_code)
+                        self._send_json(HTTPStatus.OK, {"ok": True, "state": state_out})
+                        return
                     self._send_json(
                         HTTPStatus.OK,
                         {"ok": True, "state": room.project_for(principal_id, is_spectator=is_spec)},
@@ -343,6 +392,8 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Endpoint not found"})
+        except PermissionError as exc:
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc)})
         except (RoomError, GameError, KeyError, ValueError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
         except Exception as exc:
@@ -354,13 +405,15 @@ def main() -> None:
     parser.add_argument("--host", default=None, help="Bind host (default: 0.0.0.0 in --cloud, else 127.0.0.1)")
     parser.add_argument("--port", type=int, default=None, help="Bind port (default: $PORT or 8000)")
     parser.add_argument("--cloud", action="store_true", help="Bind 0.0.0.0 and respect $PORT for Render")
+    parser.add_argument("--dev", action="store_true", help="Enable local dev endpoints (disabled in --cloud)")
     args = parser.parse_args()
 
     host = args.host or ("0.0.0.0" if args.cloud else "127.0.0.1")
     port = args.port or int(os.environ.get("PORT", "8000"))
+    dev_mode = False if args.cloud else bool(args.dev or os.environ.get("CATAN_DEV_MODE") == "1")
 
-    server = CatanHTTPServer((host, port))
-    print(f"Catan server listening on http://{host}:{port} (cloud={args.cloud})", flush=True)
+    server = CatanHTTPServer((host, port), dev_mode=dev_mode)
+    print(f"Catan server listening on http://{host}:{port} (cloud={args.cloud}, dev_mode={dev_mode})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

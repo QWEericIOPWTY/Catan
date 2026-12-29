@@ -117,7 +117,9 @@ function esc(str) {
   return String(str ?? "")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
 function renderCostIcons(costObj) {
@@ -131,16 +133,43 @@ function renderCostIcons(costObj) {
   return html;
 }
 
+let actionInFlight = false;
+
 async function sendAction(action, payload = {}) {
-  if (!appState.session) return false;
+  if (!appState.session || actionInFlight) return false;
+  const reqCode = appState.session.room_code;
+  const reqToken = appState.session.token;
+  actionInFlight = true;
   try {
-    const res = await api.sendAction(appState.session.room_code, appState.session.token, action, payload);
+    const res = await api.sendAction(reqCode, reqToken, action, payload);
+    if (!appState.session || appState.session.room_code !== reqCode) return false;
     if (res.state) onRoomState(res.state);
     return true;
   } catch (err) {
-    showToast(err.message);
+    if (appState.session && appState.session.room_code === reqCode) {
+      showToast(err.message);
+    }
     return false;
+  } finally {
+    actionInFlight = false;
   }
+}
+
+function resetTransientUI() {
+  $("reconnect-banner")?.classList.add("hidden");
+  clearTimeout(chatPopupTimer);
+  $("chat-popup")?.classList.add("hidden");
+  devPopupQueue.length = 0;
+  clearTimeout(devPopupTimer);
+  devPopupActive = false;
+  $("dev-popup-backdrop")?.classList.add("hidden");
+  spotlightQueue.length = 0;
+  clearTimeout(spotlightTimer);
+  spotlightActive = false;
+  $("spotlight-banner")?.classList.add("hidden");
+  $("side-panel")?.classList.add("hidden");
+  $("emote-tray")?.classList.add("hidden");
+  $("btn-emote-toggle")?.classList.remove("open");
 }
 
 async function handleRematch() {
@@ -161,7 +190,9 @@ function returnToLobby() {
   realtime.disconnect();
   stopTurnTimer();
   clearSession();
+  modals.close();
   boardView.reset();
+  resetTransientUI();
   appState.session = null;
   appState.room = null;
   appState.buildMode = null;
@@ -169,6 +200,7 @@ function returnToLobby() {
   appState.coastalChoice = "road";
   appState.pendingConfirm = null;
   appState.lastDiceKey = null;
+  appState.pendingDiceRoll = null;
   appState.prevResources = null;
   appState.recentResDeltas = {};
   appState.prevPlayerHands = null;
@@ -653,9 +685,17 @@ function consumeNewEvents(snap) {
         duration: 3600,
       });
     } else if (e.type === "dice_rolled") {
+      appState.pendingDiceRoll = { total: e.total, seq: e.seq };
       if (e.total === 7) soundFx.playRobber();
       else soundFx.playDice();
-    } else if (e.type === "built_road" || e.type === "built_settlement" || e.type === "built_ship" || e.type === "moved_ship") {
+    } else if (
+      e.type === "built_road" ||
+      e.type === "built_road_free" ||
+      e.type === "built_settlement" ||
+      e.type === "built_ship" ||
+      e.type === "built_ship_free" ||
+      e.type === "moved_ship"
+    ) {
       soundFx.playBuild();
     } else if (e.type === "pirate_moved") {
       soundFx.playRobber();
@@ -834,16 +874,28 @@ document.addEventListener("visibilitychange", () => {
 
 // ==================== STATE UPDATES ====================
 function onRoomState(snap) {
+  if (!snap) return;
+  if (
+    appState.room &&
+    appState.room.room_code === snap.room_code &&
+    (appState.room.game_seq || 0) === (snap.game_seq || 0) &&
+    (snap.version || 0) < (appState.room.version || 0)
+  ) {
+    return; // Ignore stale out-of-order snapshot
+  }
+
   const prevGameSeq = appState.gameSeq;
   if (snap.game_seq && prevGameSeq && snap.game_seq !== prevGameSeq) {
     // Host triggered a rematch: reset per-game UI state cleanly
     boardView.reset();
     modals.close();
+    resetTransientUI();
     appState.buildMode = null;
     appState.moveShipFrom = null;
     appState.coastalChoice = "road";
     appState.pendingConfirm = null;
     appState.lastDiceKey = null;
+    appState.pendingDiceRoll = null;
     appState.prevResources = null;
     appState.recentResDeltas = {};
     appState.prevPlayerHands = null;
@@ -857,6 +909,7 @@ function onRoomState(snap) {
   if (snap.game_seq) appState.gameSeq = snap.game_seq;
 
   appState.room = snap;
+  modals.setRoomState(snap);
   syncChatAndEmotes(snap);
   if (snap.status === "lobby") {
     stopTurnTimer();
@@ -1137,12 +1190,12 @@ function renderGame() {
   $("status-banner").textContent = phaseStatusText(snap);
   let rolledNewTotal = null;
   if (g.last_roll) {
-    const key = `${g.turn_number}-${g.last_roll[0]}-${g.last_roll[1]}`;
     $("die-1").innerHTML = renderDieSvg(g.last_roll[0], "red");
     $("die-2").innerHTML = renderDieSvg(g.last_roll[1], "yellow");
-    if (key !== appState.lastDiceKey) {
-      appState.lastDiceKey = key;
-      rolledNewTotal = g.last_roll[0] + g.last_roll[1];
+    if (appState.pendingDiceRoll && appState.pendingDiceRoll.seq !== appState.lastDiceKey) {
+      appState.lastDiceKey = appState.pendingDiceRoll.seq;
+      rolledNewTotal = appState.pendingDiceRoll.total;
+      appState.pendingDiceRoll = null;
       $("die-1").classList.remove("rolling");
       $("die-2").classList.remove("rolling");
       void $("die-1").offsetWidth;
@@ -1534,6 +1587,8 @@ function renderGame() {
     modals.close();
   } else if (modals.isOpen("gold_pick") && (la.must_pick_gold_count || 0) === 0) {
     modals.close();
+  } else if (modals.isOpen("steal") && (g.phase !== "ROBBER_STEAL" || !la.is_active)) {
+    modals.close();
   }
 }
 
@@ -1613,24 +1668,44 @@ function renderStats(g) {
   for (const p of g.players) {
     playerStats[p.player_id] = { rolls: 0, builds: 0, trades: 0 };
   }
-  for (const ev of (g.event_log || [])) {
-    if (ev.type === "dice_rolled" && ev.total >= 2 && ev.total <= 12) {
-      diceCounts[ev.total] += 1;
-      totalRolls += 1;
-      if (playerStats[ev.player_id]) playerStats[ev.player_id].rolls += 1;
-    } else if (
-      ev.type === "built_road" ||
-      ev.type === "built_ship" ||
-      ev.type === "built_settlement" ||
-      ev.type === "upgraded_city" ||
-      ev.type === "bought_dev_card"
-    ) {
-      if (playerStats[ev.player_id]) playerStats[ev.player_id].builds += 1;
-    } else if (ev.type === "trade_completed") {
-      if (playerStats[ev.initiator_id]) playerStats[ev.initiator_id].trades += 1;
-      if (playerStats[ev.counterparty_id]) playerStats[ev.counterparty_id].trades += 1;
-    } else if (ev.type === "bank_trade") {
-      if (playerStats[ev.player_id]) playerStats[ev.player_id].trades += 1;
+  if (g.stats && g.stats.dice_counts) {
+    for (let n = 2; n <= 12; n++) {
+      const cnt = Number(g.stats.dice_counts[String(n)] || 0);
+      diceCounts[n] = cnt;
+      totalRolls += cnt;
+    }
+    for (const p of g.players) {
+      const ps = g.stats.players?.[p.player_id];
+      if (ps) {
+        playerStats[p.player_id] = {
+          rolls: Number(ps.rolls || 0),
+          builds: Number(ps.builds || 0) + Number(ps.dev_cards || 0),
+          trades: Number(ps.trades || 0),
+        };
+      }
+    }
+  } else {
+    for (const ev of (g.event_log || [])) {
+      if (ev.type === "dice_rolled" && ev.total >= 2 && ev.total <= 12) {
+        diceCounts[ev.total] += 1;
+        totalRolls += 1;
+        if (playerStats[ev.player_id]) playerStats[ev.player_id].rolls += 1;
+      } else if (
+        ev.type === "built_road" ||
+        ev.type === "built_road_free" ||
+        ev.type === "built_ship" ||
+        ev.type === "built_ship_free" ||
+        ev.type === "built_settlement" ||
+        ev.type === "upgraded_city" ||
+        ev.type === "bought_dev_card"
+      ) {
+        if (playerStats[ev.player_id]) playerStats[ev.player_id].builds += 1;
+      } else if (ev.type === "trade_completed") {
+        if (playerStats[ev.initiator_id]) playerStats[ev.initiator_id].trades += 1;
+        if (playerStats[ev.counterparty_id]) playerStats[ev.counterparty_id].trades += 1;
+      } else if (ev.type === "bank_trade") {
+        if (playerStats[ev.player_id]) playerStats[ev.player_id].trades += 1;
+      }
     }
   }
 
@@ -1688,15 +1763,38 @@ function renderEventLog(g) {
   const nameOf = (pid) => esc(g.players.find((p) => p.player_id === pid)?.name || pid);
   const lines = [...(g.event_log || [])].reverse().map((ev) => {
     switch (ev.type) {
+      case "turn_started":
+      case "setup_resources":
+        return null;
+      case "setup_settlement": return `${nameOf(ev.player_id)} 放置了初始村庄`;
+      case "setup_road": return `${nameOf(ev.player_id)} 放置了初始道路`;
+      case "setup_ship": return `${nameOf(ev.player_id)} 放置了初始船只 ⛵`;
       case "dice_rolled": return `${nameOf(ev.player_id)} 掷出 ${ev.dice[0]}+${ev.dice[1]} = <strong>${ev.total}</strong>`;
+      case "production": {
+        const parts = Object.entries(ev.distributed || {})
+          .filter(([, bundle]) => Object.values(bundle || {}).some((v) => v > 0))
+          .map(([pid, bundle]) => `${nameOf(pid)} +${esc(formatBundle(bundle))}`);
+        return parts.length ? `点数 ${ev.number} 产出：${parts.join("；")}` : null;
+      }
+      case "discard_required": return `掷出 7，触发超限弃牌`;
+      case "discarded": return `${nameOf(ev.player_id)} 弃掉了 ${ev.count} 张资源`;
+      case "robber_skipped": return `无可放置目标，跳过强盗移动`;
       case "built_road": return `${nameOf(ev.player_id)} 修建了 1 条道路`;
+      case "built_road_free": return `${nameOf(ev.player_id)} 免费修建了 1 条道路`;
       case "built_ship": return `${nameOf(ev.player_id)} 建造了 1 艘船只 ⛵`;
+      case "built_ship_free": return `${nameOf(ev.player_id)} 免费建造了 1 艘船只 ⛵`;
       case "moved_ship": return `${nameOf(ev.player_id)} 调整了 1 艘船只航线`;
       case "built_settlement": return `${nameOf(ev.player_id)} 建造了 1 座村庄`;
       case "upgraded_city": return `${nameOf(ev.player_id)} 升级了 1 座城市`;
       case "bought_dev_card": return `${nameOf(ev.player_id)} 购买了 1 张发展卡`;
       case "played_dev_card": return `${nameOf(ev.player_id)} 打出了 ${esc(DEV_CARD_META[ev.card]?.label || ev.card)}`;
       case "bank_trade": return `${nameOf(ev.player_id)} 港口/银行兑换 (${ev.rate}:1)`;
+      case "trade_proposed": return `${nameOf(ev.initiator_id)} 发起了玩家交易报价`;
+      case "trade_accepted": return `${nameOf(ev.player_id)} 接受了交易报价`;
+      case "trade_rejected": return `${nameOf(ev.player_id)} 拒绝了交易报价`;
+      case "trade_countered": return `${nameOf(ev.player_id)} 提出了还价`;
+      case "trade_cancelled": return `${nameOf(ev.initiator_id)} 取消了交易报价`;
+      case "trade_expired": return `一条交易报价已超时失效`;
       case "trade_completed": return `${nameOf(ev.initiator_id)} 与 ${nameOf(ev.counterparty_id)} 达成交易`;
       case "robber_moved": return `${nameOf(ev.player_id)} 移动了强盗`;
       case "robber_stole": return `${nameOf(ev.thief_id)} 抢走了 ${nameOf(ev.victim_id)} 1 张资源`;
@@ -1716,7 +1814,7 @@ function renderEventLog(g) {
       case "game_over": return `${nameOf(ev.winner_id)} 达到 ${ev.total_vp} 分获胜！`;
       default: return `• ${esc(ev.type)}`;
     }
-  });
+  }).filter(Boolean);
   $("pane-log").innerHTML = lines.map((l) => `<div class="log-entry">${l}</div>`).join("") || "<div class='muted-tip'>暂无记录</div>";
 }
 
@@ -1799,6 +1897,7 @@ $("btn-spectate-room").onclick = async () => {
 $("btn-refresh-rooms").onclick = () => refreshOpenRooms();
 
 function enterRoom(room_code, player_id, token, initialState, is_spectator = false) {
+  $("reconnect-banner")?.classList.add("hidden");
   appState.session = { room_code, player_id, token, is_spectator: Boolean(is_spectator) };
   saveSession(appState.session);
   onRoomState(initialState);

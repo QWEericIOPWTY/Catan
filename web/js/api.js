@@ -105,6 +105,11 @@ export class RealtimeClient {
     this.es = null;
     this.pollTimer = null;
     this.heartbeatTimer = null;
+    this.sseRetryTimer = null;
+    this.sseRetryDelay = 1500;
+    this.resyncInFlight = false;
+    this.lastVersion = -1;
+    this.lastGameSeq = -1;
     this.boundVis = () => this._onVisibilityChange();
   }
 
@@ -112,6 +117,9 @@ export class RealtimeClient {
     this.disconnect();
     this.code = code;
     this.token = token;
+    this.lastVersion = -1;
+    this.lastGameSeq = -1;
+    this.sseRetryDelay = 1500;
     this._openSSE();
     document.addEventListener("visibilitychange", this.boundVis);
     // Render Free keep-alive heartbeat every 45s while active tab is open
@@ -131,6 +139,10 @@ export class RealtimeClient {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    if (this.sseRetryTimer) {
+      clearTimeout(this.sseRetryTimer);
+      this.sseRetryTimer = null;
+    }
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
@@ -138,25 +150,62 @@ export class RealtimeClient {
     document.removeEventListener("visibilitychange", this.boundVis);
     this.code = null;
     this.token = null;
+    this.resyncInFlight = false;
+    this.lastVersion = -1;
+    this.lastGameSeq = -1;
+  }
+
+  _deliverState(snap) {
+    if (!snap || !this.code || snap.room_code !== this.code) return;
+    const gSeq = snap.game_seq || 0;
+    const ver = snap.version || 0;
+    if (gSeq === this.lastGameSeq && ver < this.lastVersion) {
+      return; // Drop stale out-of-order snapshot
+    }
+    this.lastGameSeq = gSeq;
+    this.lastVersion = ver;
+    this.onState(snap);
   }
 
   _openSSE() {
     if (!this.code || !this.token) return;
+    if (this.es) {
+      this.es.close();
+      this.es = null;
+    }
+    if (this.sseRetryTimer) {
+      clearTimeout(this.sseRetryTimer);
+      this.sseRetryTimer = null;
+    }
+    const reqCode = this.code;
     const url = `/api/rooms/${encodeURIComponent(this.code)}/events?token=${encodeURIComponent(this.token)}`;
     const es = new EventSource(url);
     this.es = es;
 
     es.addEventListener("state", (ev) => {
+      if (this.code !== reqCode) return;
       try {
         const snap = JSON.parse(ev.data);
+        this.sseRetryDelay = 1500;
         this._stopFallbackPoll();
-        this.onState(snap);
+        this._deliverState(snap);
       } catch (_) {}
     });
 
     es.onerror = () => {
+      if (this.code !== reqCode) return;
       // Start lightweight polling fallback while EventSource reconnects
       this._startFallbackPoll();
+      if (es.readyState === EventSource.CLOSED && !this.sseRetryTimer) {
+        const delay = this.sseRetryDelay;
+        this.sseRetryDelay = Math.min(15000, Math.round(this.sseRetryDelay * 1.8));
+        this.sseRetryTimer = setTimeout(() => {
+          this.sseRetryTimer = null;
+          if (this.code === reqCode && (!this.es || this.es.readyState === EventSource.CLOSED)) {
+            this._openSSE();
+          }
+        }, delay);
+      }
     };
   }
 
@@ -177,12 +226,23 @@ export class RealtimeClient {
   }
 
   async resyncNow() {
-    if (!this.code || !this.token) return;
+    if (!this.code || !this.token || this.resyncInFlight) return;
+    const reqCode = this.code;
+    const reqToken = this.token;
+    this.resyncInFlight = true;
     try {
-      const res = await api.fetchState(this.code, this.token);
-      if (res.state) this.onState(res.state);
+      const res = await api.fetchState(reqCode, reqToken);
+      if (this.code !== reqCode) return;
+      if (res.state) this._deliverState(res.state);
     } catch (err) {
-      if (this.onError) this.onError(err.message);
+      if (this.code !== reqCode) return;
+      const msg = String(err?.message || "");
+      if (/not found|invalid token|does not match/i.test(msg)) {
+        this.disconnect();
+      }
+      if (this.onError) this.onError(msg);
+    } finally {
+      this.resyncInFlight = false;
     }
   }
 

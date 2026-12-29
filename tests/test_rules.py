@@ -312,13 +312,41 @@ class TestCatanRules(unittest.TestCase):
     def test_balanced_dice_anti_triple_seven(self):
         cfg = GameConfig.for_mode("1v1_fast", board_type="beginner")
         game = CatanGame([("p1", "A"), ("p2", "B")], cfg, seed=42)
-        # Force consecutive_sevens = 2 and place a 7 on top of deck with non-7s below
+        # Force consecutive_sevens = 2 with multiple 7s in deck + non-7s -> must ALWAYS redraw to non-7
         game.dice.consecutive_sevens = 2
-        game.dice._deck = [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (2, 3), (3, 4)]
+        game.dice._deck = [(1, 1), (3, 4), (4, 3), (2, 5), (5, 2), (1, 6), (6, 1), (3, 4)]
         game.dice._reshuffle_threshold = 2
         d1, d2 = game.dice.roll()
-        # With 7 non-sevens and 1 seven reshuffled, redraw runs if top was 7; verify deck stays healthy
-        self.assertIn(d1 + d2, range(2, 13))
+        self.assertNotEqual(d1 + d2, 7)
+        self.assertEqual(game.dice.consecutive_sevens, 0)
+
+        # Long-run stress test on a fresh real 36-card deck: 5000 balanced rolls must never produce 3 consecutive 7s
+        fresh = CatanGame([("p1", "A"), ("p2", "B")], cfg, seed=42)
+        streak = 0
+        max_streak = 0
+        for _ in range(5000):
+            a, b = fresh.dice.roll()
+            if a + b == 7:
+                streak += 1
+                max_streak = max(max_streak, streak)
+            else:
+                streak = 0
+        self.assertLessEqual(max_streak, 2)
+
+    def test_friendly_robber_allows_desert_with_protected_neighbor(self):
+        cfg = GameConfig.for_mode("1v1_fast", board_type="beginner", friendly_robber=True)
+        game = CatanGame([("p1", "A"), ("p2", "B")], cfg, seed=13)
+        _complete_setup(game)
+        desert_id = game.board.desert_tile_id
+        desert_tile = game.board.tiles[desert_id]
+        # Place protected (<3 VP) opponent on desert border and move robber elsewhere
+        game.buildings.clear()
+        game.buildings[desert_tile.vertex_ids[0]] = ("p2", "settlement")
+        non_desert = next(t.id for t in game.board.tiles if t.id != desert_id)
+        game.robber_tile_id = non_desert
+        self.assertLess(game.public_vp("p2"), 3)
+        legal = game.legal_robber_tiles("p1")
+        self.assertIn(desert_id, legal)
 
     def test_port_immediate_same_turn_trade_and_rates(self):
         game = CatanGame([("p1", "A"), ("p2", "B"), ("p3", "C")], GameConfig(board_type="beginner"), seed=11)
@@ -390,6 +418,141 @@ class TestCatanRules(unittest.TestCase):
         game.confirm_trade("p1", offers[0].offer_id, "p3", now=12.0)
         self.assertEqual(offers[0].status, "completed")
         self.assertEqual(offers[1].status, "cancelled")
+
+    def test_largest_army_tie_retention_and_pre_roll_win(self):
+        cfg = GameConfig(victory_points=5, board_type="beginner")
+        game = CatanGame([("p1", "A"), ("p2", "B")], cfg, seed=31)
+        _complete_setup(game)
+        game.players["p1"].knights_played = 3
+        game.largest_army_holder = "p1"
+        game.largest_army_size = 3
+        game.players["p2"].knights_played = 2
+        game.players["p2"].dev_cards = ["knight", "knight", "victory_point"]  # 2 settlements + 1 VP = 3 VP
+
+        # Switch to p2's turn: 3rd knight ties p1 -> p1 retains Largest Army
+        game.roll_dice("p1", forced_dice=(2, 2))
+        game.end_turn("p1")
+        game.play_dev_card("p2", "knight")
+        legal_t = game.legal_robber_tiles("p2")[0]
+        game.move_robber("p2", legal_t)
+        self.assertEqual(game.largest_army_holder, "p1")
+        self.assertEqual(game.phase, Phase.PRE_ROLL)
+
+        # Next turn of p2: 4th knight in PRE_ROLL overtakes Largest Army -> 5 VP instant win!
+        game.roll_dice("p2", forced_dice=(2, 2))
+        game.end_turn("p2")
+        game.roll_dice("p1", forced_dice=(2, 2))
+        game.end_turn("p1")
+        game.play_dev_card("p2", "knight")
+        self.assertEqual(game.largest_army_holder, "p2")
+        self.assertEqual(game.phase, Phase.GAME_OVER)
+        self.assertEqual(game.winner_id, "p2")
+
+    def test_standard_seven_card_discard_and_city_returns_settlement(self):
+        cfg = GameConfig.for_mode("standard", board_type="beginner")
+        game = CatanGame([("p1", "A"), ("p2", "B")], cfg, seed=32)
+        _complete_setup(game)
+        # p1 has 7 cards (safe in standard), p2 has 9 cards (must discard floor(9/2)=4)
+        game.players["p1"].resources = {"wood": 2, "brick": 2, "sheep": 1, "wheat": 1, "ore": 1}
+        game.players["p2"].resources = {"wood": 3, "brick": 3, "sheep": 3, "wheat": 0, "ore": 0}
+        game.roll_dice("p1", forced_dice=(3, 4))
+        self.assertEqual(game.phase, Phase.DISCARD)
+        self.assertNotIn("p1", game.pending_discards)
+        self.assertEqual(game.pending_discards["p2"], 4)
+        game.discard_resources("p2", {"wood": 2, "brick": 2})
+        self.assertEqual(game.phase, Phase.ROBBER_MOVE)
+
+        # Finish robber move -> upgrade city returns 1 settlement piece to p1
+        game.move_robber("p1", game.legal_robber_tiles("p1")[0])
+        if game.phase == Phase.ROBBER_STEAL:
+            game.steal_resource("p1", game.legal_steal_targets("p1")[0])
+        game.players["p1"].resources = {"wood": 0, "brick": 0, "sheep": 0, "wheat": 2, "ore": 3}
+        sett_before = game.players["p1"].settlements_left
+        city_before = game.players["p1"].cities_left
+        cv = game.legal_city_vertices("p1")[0]
+        game.upgrade_city("p1", cv)
+        self.assertEqual(game.players["p1"].settlements_left, sett_before + 1)
+        self.assertEqual(game.players["p1"].cities_left, city_before - 1)
+
+    def test_cumulative_stats_lossless_and_accept_clears_counter(self):
+        from catan.projection import project_game_state
+
+        game = CatanGame([("p1", "A"), ("p2", "B")], GameConfig(board_type="beginner"), seed=33)
+        _complete_setup(game)
+        # Generate > 60 events so event_log[-50:] truncates early rolls
+        for _ in range(30):
+            cur = game.current_player_id
+            game.roll_dice(cur, forced_dice=(2, 3))
+            game.end_turn(cur)
+        snap = project_game_state(game, "p1")
+        self.assertEqual(snap["stats"]["dice_counts"]["5"], 30)
+        self.assertEqual(snap["stats"]["players"]["p1"]["rolls"], 15)
+        self.assertEqual(snap["stats"]["players"]["p2"]["rolls"], 15)
+
+        # Counter then accept clears stale counter_offers entry
+        game.roll_dice("p1", forced_dice=(2, 2))
+        game.players["p1"].resources = {"wood": 3, "brick": 0, "sheep": 0, "wheat": 0, "ore": 0}
+        game.players["p2"].resources = {"wood": 0, "brick": 3, "sheep": 0, "wheat": 0, "ore": 0}
+        offer = game.propose_trade("p1", {"wood": 1}, {"brick": 1}, now=10.0)
+        game.respond_trade("p2", offer.offer_id, "counter", counter_give={"wood": 2}, counter_want={"brick": 1}, now=11.0)
+        self.assertIn("p2", offer.counter_offers)
+        game.respond_trade("p2", offer.offer_id, "accept", now=12.0)
+        self.assertNotIn("p2", offer.counter_offers)
+
+    def test_ai_monopoly_desert_robber_knight_and_trade_defense(self):
+        from catan.ai import _choose_raider_move, _estimate_monopoly_yield, respond_ai_to_open_trades, run_ai_step
+
+        # 1. AI Monopoly targets opponent-held ore (4 cards), NOT AI's own hoarded wood (6 cards)
+        game = CatanGame([("p1", "AI"), ("p2", "Human")], GameConfig(board_type="beginner"), seed=41)
+        _complete_setup(game)
+        game.roll_dice("p1", forced_dice=(2, 2))
+        game.players["p1"].resources = {"wood": 6, "brick": 0, "sheep": 0, "wheat": 0, "ore": 0}
+        game.players["p2"].resources = {"wood": 0, "brick": 0, "sheep": 0, "wheat": 0, "ore": 4}
+        game.bank = {"wood": 13, "brick": 19, "sheep": 19, "wheat": 19, "ore": 15}
+        best_r, est = _estimate_monopoly_yield(game, "p1")
+        self.assertEqual(best_r, "ore")
+        self.assertEqual(est, 4)
+
+        # When opponents hold 0 of every resource, AI holds onto Monopoly instead of wasting it
+        game.players["p2"].resources = {"wood": 0, "brick": 0, "sheep": 0, "wheat": 0, "ore": 0}
+        game.bank = {"wood": 13, "brick": 19, "sheep": 19, "wheat": 19, "ore": 19}
+        game.players["p1"].dev_cards = ["monopoly"]
+        run_ai_step(game, {"p1"}, now_ts=10.0)
+        self.assertIn("monopoly", game.players["p1"].dev_cards)
+
+        # 2. AI Robber picks Desert (score 0.0) over blocking its own 2-pip tile (negative score)
+        game2 = CatanGame([("p1", "AI"), ("p2", "Human")], GameConfig.for_mode("1v1_fast", board_type="beginner"), seed=42)
+        _complete_setup(game2)
+        desert_id = game2.board.desert_tile_id
+        other_t = next(t.id for t in game2.board.tiles if t.id != desert_id and t.number is not None)
+        game2.buildings.clear()
+        # Put AI settlement on every non-desert tile except none, and robber away from desert
+        for t in game2.board.tiles:
+            if t.id != desert_id:
+                game2.buildings[t.vertex_ids[0]] = ("p1", "settlement")
+        game2.robber_tile_id = other_t
+        kind, chosen_tid = _choose_raider_move(game2, "p1")
+        self.assertEqual(kind, "robber")
+        self.assertEqual(chosen_tid, desert_id)
+
+        # 3. AI rejects flat 1:1 trade in 1v1_fast and rejects kingmaking in standard
+        game3 = CatanGame([("p1", "Human"), ("p2", "AI")], GameConfig.for_mode("1v1_fast", board_type="beginner"), seed=43)
+        _complete_setup(game3)
+        game3.roll_dice("p1", forced_dice=(2, 2))
+        game3.players["p1"].resources = {"wood": 2, "brick": 0, "sheep": 0, "wheat": 0, "ore": 0}
+        game3.players["p2"].resources = {"wood": 0, "brick": 3, "sheep": 0, "wheat": 0, "ore": 0}
+        offer = game3.propose_trade("p1", {"wood": 1}, {"brick": 1}, now=10.0)
+        respond_ai_to_open_trades(game3, {"p2"}, now_ts=11.0)
+        self.assertEqual(offer.responses["p2"], "rejected")
+
+        # 4. AI plays Knight in PRE_ROLL to win immediately via Largest Army
+        game4 = CatanGame([("p1", "AI"), ("p2", "Human")], GameConfig(victory_points=4, board_type="beginner"), seed=44)
+        _complete_setup(game4)
+        game4.players["p1"].knights_played = 2
+        game4.players["p1"].dev_cards = ["knight"]
+        run_ai_step(game4, {"p1"}, now_ts=10.0)
+        self.assertEqual(game4.phase, Phase.GAME_OVER)
+        self.assertEqual(game4.winner_id, "p1")
 
 
 if __name__ == "__main__":

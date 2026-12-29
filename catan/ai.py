@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Set, Tuple
 
 from .board import RESOURCES
+from .longest_road import compute_longest_route_length
 from .rules import BUILD_COSTS, CatanGame, Phase
 
 NUMBER_PIPS: Dict[int, int] = {
@@ -77,28 +78,51 @@ def _score_settlement_vertex(game: CatanGame, player_id: str, vid: int, setup: b
             if any(game.board.edge_kind(eid) in ("coastal", "sea") for eid in v.edge_ids):
                 score += 0.8
 
-    if v.port_type is not None:
+    if v.port_type is not None and v.port_type not in game.player_ports(player_id):
         if v.port_type == "3:1":
             score += 1.4
         elif v.port_type in res_set or v.port_type in existing:
-            score += 2.2
+            score += 2.6
         else:
             score += 0.7
     return score
 
 
-def _score_road_edge(game: CatanGame, player_id: str, eid: int) -> float:
+def _score_road_edge(game: CatanGame, player_id: str, eid: int, chase_lr: bool = False) -> float:
     edge = game.board.edges[eid]
+    p = game.players[player_id]
+
+    own_verts: Set[int] = set()
+    for vid, (owner, _bt) in game.buildings.items():
+        if owner == player_id:
+            own_verts.add(vid)
+    for reid, owner in game.roads.items():
+        if owner == player_id:
+            own_verts.update(game.board.edges[reid].vertex_ids)
+
+    new_verts = [vid for vid in edge.vertex_ids if vid not in own_verts]
     best = 0.0
-    for vid in edge.vertex_ids:
-        # Reward edges reaching an open buildable settlement spot
+    for vid in new_verts:
+        # Reward edges reaching a NEW open buildable settlement spot
         if game._distance_rule_ok(vid):
             best = max(best, _score_settlement_vertex(game, player_id, vid, setup=False) + 4.0)
         else:
-            # Look 1 hop further
+            # Look 1 hop further from the newly reached endpoint
             for nvid in game.board.vertices[vid].neighbor_vertex_ids:
-                if game._distance_rule_ok(nvid):
+                if nvid not in own_verts and game._distance_rule_ok(nvid):
                     best = max(best, _score_settlement_vertex(game, player_id, nvid, setup=False) * 0.65)
+
+    if not new_verts:
+        # Both endpoints already in network: penalize redundant loop unless it grows Longest Road
+        best -= 3.0
+
+    if chase_lr:
+        sim_roads = dict(game.roads)
+        sim_roads[eid] = player_id
+        new_lr = compute_longest_route_length(game.board, sim_roads, game.ships, game.buildings, player_id)
+        if new_lr > p.longest_road_length:
+            best += (new_lr - p.longest_road_length) * 6.5
+
     return best
 
 
@@ -222,6 +246,32 @@ def _choose_gold_bundle(game: CatanGame, player_id: str, need: int) -> Dict[str,
     return bundle
 
 
+def _robber_tile_score(game: CatanGame, player_id: str, tid: int) -> float:
+    t = game.board.tiles[tid]
+    pips = NUMBER_PIPS.get(t.number or 0, 0)
+    if pips == 0:
+        # Desert / 0-pip tile is harmless: strictly better than hurting own production
+        return 0.0
+    opponents = [pid for pid in game.player_order if pid != player_id]
+    max_opp_vp = max((game.public_vp(pid) for pid in opponents), default=0)
+    gold_mult = 1.25 if t.terrain == "gold" else 1.0
+    opp_impact = 0.0
+    own_impact = 0.0
+    for vid in t.vertex_ids:
+        b = game.buildings.get(vid)
+        if not b:
+            continue
+        owner, btype = b
+        mult = 2.0 if btype == "city" else 1.0
+        if owner == player_id:
+            own_impact += pips * mult * gold_mult
+        else:
+            leader_mult = 1.4 if game.public_vp(owner) == max_opp_vp and max_opp_vp >= 4 else 1.0
+            has_cards = 1.15 if game.players[owner].hand_size > 0 else 0.85
+            opp_impact += pips * mult * gold_mult * leader_mult * has_cards
+    return opp_impact - own_impact * 2.8
+
+
 def _choose_raider_move(game: CatanGame, player_id: str) -> Optional[Tuple[str, int]]:
     """Choose the best legal move between land robber and sea pirate."""
     legal_robber = game.legal_robber_tiles(player_id)
@@ -231,26 +281,7 @@ def _choose_raider_move(game: CatanGame, player_id: str) -> Optional[Tuple[str, 
     max_opp_vp = max((game.public_vp(pid) for pid in opponents), default=0)
 
     def robber_score(tid: int) -> float:
-        t = game.board.tiles[tid]
-        pips = NUMBER_PIPS.get(t.number or 0, 0)
-        if pips == 0:
-            return -10.0
-        gold_mult = 1.25 if t.terrain == "gold" else 1.0
-        opp_impact = 0.0
-        own_impact = 0.0
-        for vid in t.vertex_ids:
-            b = game.buildings.get(vid)
-            if not b:
-                continue
-            owner, btype = b
-            mult = 2.0 if btype == "city" else 1.0
-            if owner == player_id:
-                own_impact += pips * mult * gold_mult
-            else:
-                leader_mult = 1.4 if game.public_vp(owner) == max_opp_vp and max_opp_vp >= 4 else 1.0
-                has_cards = 1.15 if game.players[owner].hand_size > 0 else 0.85
-                opp_impact += pips * mult * gold_mult * leader_mult * has_cards
-        return opp_impact - own_impact * 2.8
+        return _robber_tile_score(game, player_id, tid)
 
     def pirate_score(tid: int) -> float:
         t = game.board.tiles[tid]
@@ -306,8 +337,8 @@ def _missing_for_cost(res: Dict[str, int], cost: Dict[str, int]) -> List[str]:
     return missing
 
 
-def _try_smart_bank_trade(game: CatanGame, player_id: str) -> bool:
-    """Use bank/port trade if AI is 1 card away from a high-value build and has surplus."""
+def _try_smart_bank_trade(game: CatanGame, player_id: str, want_road: bool = True) -> bool:
+    """Use bank/port trade if AI can afford the remaining 1–2 missing cards for a high-value build."""
     p = game.players[player_id]
     goals: List[Tuple[str, Dict[str, int]]] = []
     if game.legal_city_vertices(player_id):
@@ -318,30 +349,40 @@ def _try_smart_bank_trade(game: CatanGame, player_id: str) -> bool:
         goals.append(("ship", BUILD_COSTS["ship"]))
     if game.dev_deck:
         goals.append(("dev_card", BUILD_COSTS["dev_card"]))
-    if game.legal_road_edges(player_id):
+    if want_road and game.legal_road_edges(player_id):
         goals.append(("road", BUILD_COSTS["road"]))
 
     for _goal_name, cost in goals:
         missing = _missing_for_cost(p.resources, cost)
-        if len(missing) != 1:
+        if not (1 <= len(missing) <= 2):
             continue
-        need_res = missing[0]
-        if not game.config.infinite_bank and game.bank[need_res] <= 0:
-            continue
-        # Find a resource we can afford to spend at our best bank rate without breaking the goal
-        best_give = None
-        best_rate = 99
-        for r in RESOURCES:
-            if r == need_res:
+        # Ensure bank can supply all missing cards
+        if not game.config.infinite_bank:
+            needed_counts: Dict[str, int] = {}
+            for r in missing:
+                needed_counts[r] = needed_counts.get(r, 0) + 1
+            if any(game.bank[r] < cnt for r, cnt in needed_counts.items()):
                 continue
+
+        # Check total bank trades affordable from surplus without breaking the goal
+        total_trades_avail = 0
+        candidates: List[Tuple[int, int, str]] = []
+        for r in RESOURCES:
             rate = game.best_bank_rate(player_id, r)
             surplus = p.resources[r] - cost.get(r, 0)
-            if surplus >= rate and rate < best_rate:
-                best_rate = rate
-                best_give = r
-        if best_give is not None:
-            game.bank_trade(player_id, best_give, need_res)
-            return True
+            if surplus >= rate:
+                total_trades_avail += surplus // rate
+                candidates.append((rate, -surplus, r))
+        if total_trades_avail < len(missing):
+            continue
+
+        need_res = missing[0]
+        # Prefer lowest bank rate; tie-break by largest surplus
+        candidates.sort()
+        for _rate, _neg_surplus, give_res in candidates:
+            if give_res != need_res:
+                game.bank_trade(player_id, give_res, need_res)
+                return True
     return False
 
 
@@ -353,6 +394,7 @@ def respond_ai_to_open_trades(game: CatanGame, ai_ids: Set[str], now_ts: float) 
     for offer in list(game.trade_offers.values()):
         if offer.status != "open":
             continue
+        init_vp = game.public_vp(offer.initiator_id)
         for ai_id in list(offer.responses.keys()):
             if ai_id not in ai_ids or offer.responses.get(ai_id) != "pending":
                 continue
@@ -362,9 +404,35 @@ def respond_ai_to_open_trades(game: CatanGame, ai_ids: Set[str], now_ts: float) 
                 game.respond_trade(ai_id, offer.offer_id, "reject", now=now_ts)
                 acted = True
                 continue
-            # Heuristic: accept if offer is fair (receive >= give) and gives a resource AI is low on
             give_total = sum(offer.want.values())  # what AI gives
             recv_total = sum(offer.give.values())  # what AI receives
+
+            # Anti-kingmaking: refuse trades that hand victory to a leader at VP - 1 or VP - 2
+            if init_vp >= game.config.victory_points - 1:
+                game.respond_trade(ai_id, offer.offer_id, "reject", now=now_ts)
+                acted = True
+                continue
+            if init_vp >= game.config.victory_points - 2 and recv_total < give_total + 2:
+                game.respond_trade(ai_id, offer.offer_id, "reject", now=now_ts)
+                acted = True
+                continue
+
+            # In zero-sum 1v1_fast, never accept flat 1:1 trades on opponent's turn
+            if game.config.mode == "1v1_fast" and recv_total <= give_total:
+                game.respond_trade(ai_id, offer.offer_id, "reject", now=now_ts)
+                acted = True
+                continue
+
+            # Protect scarce city resources (ore/wheat) when AI can upgrade a city
+            giving_city_key = bool(game.legal_city_vertices(ai_id)) and any(
+                r in ("ore", "wheat") and (p.resources[r] - amt) < BUILD_COSTS["city"][r]
+                for r, amt in offer.want.items()
+            )
+            if giving_city_key and recv_total <= give_total:
+                game.respond_trade(ai_id, offer.offer_id, "reject", now=now_ts)
+                acted = True
+                continue
+
             useful = any(p.resources[r] <= 1 for r in offer.give)
             no_self_starve = all(p.resources[r] - amt >= 1 for r, amt in offer.want.items())
             if recv_total >= give_total and useful and (no_self_starve or recv_total > give_total):
@@ -373,6 +441,44 @@ def respond_ai_to_open_trades(game: CatanGame, ai_ids: Set[str], now_ts: float) 
                 game.respond_trade(ai_id, offer.offer_id, "reject", now=now_ts)
             acted = True
     return acted
+
+
+def _knight_wins_immediately(game: CatanGame, player_id: str) -> bool:
+    """True if playing a Knight right now grants Largest Army (+2 VP) and reaches victory_points."""
+    p = game.players[player_id]
+    if game.largest_army_holder == player_id:
+        return False
+    next_knights = p.knights_played + 1
+    if next_knights >= 3 and next_knights > game.largest_army_size:
+        return (game.total_vp(player_id) + 2) >= game.config.victory_points
+    return False
+
+
+def _estimate_monopoly_yield(game: CatanGame, player_id: str) -> Tuple[str, int]:
+    """Return (best_resource, estimated_opponent_cards) for playing Monopoly."""
+    p = game.players[player_id]
+    if not game.config.infinite_bank:
+        opp_held = {r: max(0, 19 - game.bank[r] - p.resources[r]) for r in RESOURCES}
+        best_r = max(RESOURCES, key=lambda r: (opp_held[r], -p.resources[r]))
+        return best_r, opp_held[best_r]
+
+    # Infinite bank fallback: estimate from opponents' adjacent tile pips scaled by their hand sizes
+    opp_total_cards = sum(game.players[pid].hand_size for pid in game.player_order if pid != player_id)
+    if opp_total_cards <= 0:
+        return "ore", 0
+    weights: Dict[str, float] = {r: 0.0 for r in RESOURCES}
+    for vid, (owner, btype) in game.buildings.items():
+        if owner == player_id or game.players[owner].hand_size <= 0:
+            continue
+        mult = 2.0 if btype == "city" else 1.0
+        for tid in game.board.vertices[vid].tile_ids:
+            tile = game.board.tiles[tid]
+            if tile.resource in weights and tile.number is not None:
+                weights[tile.resource] += NUMBER_PIPS.get(tile.number, 0) * mult
+    best_r = max(RESOURCES, key=lambda r: weights[r])
+    total_w = sum(weights.values()) or 1.0
+    est = int(round(opp_total_cards * (weights[best_r] / total_w)))
+    return best_r, est
 
 
 def run_ai_step(game: CatanGame, ai_ids: Set[str], now_ts: float) -> bool:
@@ -444,9 +550,15 @@ def run_ai_step(game: CatanGame, ai_ids: Set[str], now_ts: float) -> bool:
             return True
         return False
 
-    # 4. Pre-roll: play knight if robber or pirate is hurting own production/ships, else roll dice
+    # 4. Pre-roll: play knight if it wins immediately or robber/pirate hurts own production/ships, else roll dice
     if game.phase == Phase.PRE_ROLL:
         if not game.dev_card_played_this_turn and "knight" in p.dev_cards:
+            has_raider_move = bool(game.legal_robber_tiles(active_id)) or (
+                game.config.is_seafarers and bool(game.legal_pirate_tiles(active_id))
+            )
+            if has_raider_move and _knight_wins_immediately(game, active_id):
+                game.play_dev_card(active_id, "knight")
+                return True
             blocks_me = False
             if game.robber_tile_id is not None:
                 rt = game.board.tiles[game.robber_tile_id]
@@ -457,9 +569,6 @@ def run_ai_step(game: CatanGame, ai_ids: Set[str], now_ts: float) -> bool:
             if not blocks_me and game.config.is_seafarers and game.pirate_tile_id is not None:
                 pt = game.board.tiles[game.pirate_tile_id]
                 blocks_me = any(game.ships.get(eid) == active_id for eid in pt.edge_ids)
-            has_raider_move = bool(game.legal_robber_tiles(active_id)) or (
-                game.config.is_seafarers and bool(game.legal_pirate_tiles(active_id))
-            )
             if blocks_me and has_raider_move:
                 game.play_dev_card(active_id, "knight")
                 return True
@@ -510,19 +619,33 @@ def run_ai_step(game: CatanGame, ai_ids: Set[str], now_ts: float) -> bool:
     # 7. MAIN phase: dev cards -> builds -> smart bank trade -> end turn (V1: no active move_ship)
     if game.phase == Phase.MAIN:
         if not game.dev_card_played_this_turn:
-            # Play Monopoly on the most scarce bank resource (likely held by opponents)
-            if "monopoly" in p.dev_cards:
-                target_res = min(RESOURCES, key=lambda r: (game.bank[r], p.resources[r]))
-                game.play_dev_card(active_id, "monopoly", monopoly_resource=target_res)
+            has_raider_move = bool(game.legal_robber_tiles(active_id)) or (
+                game.config.is_seafarers and bool(game.legal_pirate_tiles(active_id))
+            )
+            # Instant-win Knight check comes first
+            if "knight" in p.dev_cards and has_raider_move and _knight_wins_immediately(game, active_id):
+                game.play_dev_card(active_id, "knight")
                 return True
+
+            # Play Monopoly only when opponents actually hold enough of the target resource
+            if "monopoly" in p.dev_cards:
+                target_res, est_gain = _estimate_monopoly_yield(game, active_id)
+                min_gain = 2 if game.config.mode == "1v1_fast" else 3
+                if est_gain >= min_gain:
+                    game.play_dev_card(active_id, "monopoly", monopoly_resource=target_res)
+                    return True
+
             # Play Year of Plenty for missing city/settlement resources
             if "year_of_plenty" in p.dev_cards and (game.config.infinite_bank or sum(game.bank.values()) > 0):
                 want_count = 2 if (game.config.infinite_bank or sum(game.bank.values()) >= 2) else 1
                 picks: List[str] = []
                 temp_bank = dict(game.bank)
-                preferred = _missing_for_cost(p.resources, BUILD_COSTS["city"]) + _missing_for_cost(
-                    p.resources, BUILD_COSTS["settlement"]
-                ) + ["wheat", "ore", "wood", "brick", "sheep"]
+                preferred: List[str] = []
+                if game.legal_city_vertices(active_id):
+                    preferred.extend(_missing_for_cost(p.resources, BUILD_COSTS["city"]))
+                if game.legal_settlement_vertices(active_id, setup=False):
+                    preferred.extend(_missing_for_cost(p.resources, BUILD_COSTS["settlement"]))
+                preferred.extend(["wheat", "ore", "wood", "brick", "sheep"])
                 for r in preferred:
                     if len(picks) >= want_count:
                         break
@@ -532,16 +655,29 @@ def run_ai_step(game: CatanGame, ai_ids: Set[str], now_ts: float) -> bool:
                 if len(picks) == want_count:
                     game.play_dev_card(active_id, "year_of_plenty", resources=picks)
                     return True
+
             can_rb_road = p.roads_left > 0 and bool(game.legal_road_edges(active_id))
             can_rb_ship = game.config.is_seafarers and p.ships_left > 0 and bool(game.legal_ship_edges(active_id))
             if "road_building" in p.dev_cards and (can_rb_road or can_rb_ship):
                 game.play_dev_card(active_id, "road_building")
                 return True
-            has_raider_move = bool(game.legal_robber_tiles(active_id)) or (
-                game.config.is_seafarers and bool(game.legal_pirate_tiles(active_id))
-            )
+
+            # Smart Knight play: only contest/defend Largest Army or genuinely improve robber impact
             if "knight" in p.dev_cards and has_raider_move:
-                if p.knights_played >= 2 or game.largest_army_holder != active_id:
+                max_opp_knights = max(
+                    (game.players[pid].knights_played for pid in game.player_order if pid != active_id),
+                    default=0,
+                )
+                need_army = (game.largest_army_holder != active_id) or (max_opp_knights >= p.knights_played - 1)
+                cur_robber_score = (
+                    _robber_tile_score(game, active_id, game.robber_tile_id)
+                    if game.robber_tile_id is not None
+                    else -999.0
+                )
+                legal_r = game.legal_robber_tiles(active_id)
+                best_r_score = max((_robber_tile_score(game, active_id, tid) for tid in legal_r), default=-999.0)
+                upgrades_robber = best_r_score > max(0.0, cur_robber_score + 0.5)
+                if need_army or upgrades_robber:
                     game.play_dev_card(active_id, "knight")
                     return True
 
@@ -575,13 +711,22 @@ def run_ai_step(game: CatanGame, ai_ids: Set[str], now_ts: float) -> bool:
 
         best_se = max(ship_edges, key=lambda eid: _score_ship_edge(game, active_id, eid)) if can_build_ship else None
         best_ship_score = _score_ship_edge(game, active_id, best_se) if best_se is not None else -999.0
-        best_re = max(road_edges, key=lambda eid: _score_road_edge(game, active_id, eid)) if can_build_road else None
-        best_road_score = _score_road_edge(game, active_id, best_re) if best_re is not None else -999.0
+        best_re = (
+            max(road_edges, key=lambda eid: _score_road_edge(game, active_id, eid, chase_lr=close_to_lr))
+            if can_build_road
+            else None
+        )
+        best_road_score = (
+            _score_road_edge(game, active_id, best_re, chase_lr=close_to_lr)
+            if best_re is not None
+            else -999.0
+        )
 
         want_ship = best_se is not None and best_ship_score > 0 and (
             need_expansion or close_to_lr or best_ship_score >= 6.0 or over_discard
         )
-        want_road = best_re is not None and (need_expansion or close_to_lr or over_discard)
+        want_road_goal = need_expansion or close_to_lr or over_discard
+        want_road = best_re is not None and want_road_goal
 
         if want_ship and (not want_road or best_ship_score >= best_road_score):
             game.build_ship(active_id, best_se)
@@ -595,8 +740,8 @@ def run_ai_step(game: CatanGame, ai_ids: Set[str], now_ts: float) -> bool:
             game.buy_dev_card(active_id)
             return True
 
-        # Smart Bank / Port trade to unlock a build
-        if _try_smart_bank_trade(game, active_id):
+        # Smart Bank / Port trade to unlock a build (only trade for roads if AI actually wants a road)
+        if _try_smart_bank_trade(game, active_id, want_road=want_road_goal):
             return True
 
         game.end_turn(active_id)

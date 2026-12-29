@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 import queue
 import random
 import secrets
+import sys
 import threading
 import time
+import traceback
 from typing import Any, Dict, List, Optional, Tuple
 
 from .ai import run_ai_step
@@ -26,6 +29,66 @@ AI_POST_EVENT_PAUSE_SEC: float = 2.5
 AI_POST_TURN_PAUSE_SEC: float = 1.6
 AI_AFTER_HUMAN_PAUSE_SEC: float = 0.85
 AI_NAMES: Tuple[str, ...] = ("电脑小红", "电脑小蓝", "电脑小绿", "电脑小紫")
+MAX_STREAMS_PER_PRINCIPAL: int = 2
+MAX_NAME_LEN: int = 16
+MAX_ROOMS: int = 200
+MAX_SPECTATORS_PER_ROOM: int = 20
+
+
+def _sanitize_name(name: Optional[str], fallback: str, max_len: int = MAX_NAME_LEN) -> str:
+    cleaned = "".join(ch for ch in str(name or "") if ord(ch) >= 32 and ord(ch) != 127).strip()
+    return cleaned[:max_len] or fallback
+
+
+def _validate_turn_timeout(val: Any) -> Optional[float]:
+    if val in (None, 0, ""):
+        return None
+    if isinstance(val, bool):
+        raise RoomError("turn_timeout_sec must be a number or null")
+    try:
+        num = float(val)
+    except (TypeError, ValueError) as exc:
+        raise RoomError("turn_timeout_sec must be a number") from exc
+    if not math.isfinite(num) or num < 15.0 or num > 600.0:
+        raise RoomError("turn_timeout_sec must be between 15 and 600 seconds")
+    return num
+
+
+def _validate_config_overrides(raw: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    int_bounds = {
+        "victory_points": (3, 20),
+        "discard_limit": (5, 20),
+        "max_offers_per_turn": (1, 20),
+    }
+    bool_fields = {"balanced_dice", "friendly_robber", "infinite_bank"}
+    for k, v in raw.items():
+        if k in int_bounds:
+            lo, hi = int_bounds[k]
+            if isinstance(v, bool) or not isinstance(v, int):
+                raise RoomError(f"{k} must be an integer")
+            if not (lo <= v <= hi):
+                raise RoomError(f"{k} must be between {lo} and {hi}")
+            out[k] = v
+        elif k == "trade_timeout_sec":
+            if isinstance(v, bool):
+                raise RoomError("trade_timeout_sec must be a number")
+            try:
+                num = float(v)
+            except (TypeError, ValueError) as exc:
+                raise RoomError("trade_timeout_sec must be a number") from exc
+            if not math.isfinite(num) or num < 5.0 or num > 120.0:
+                raise RoomError("trade_timeout_sec must be between 5 and 120 seconds")
+            out[k] = num
+        elif k == "board_type":
+            if v not in ("random", "beginner"):
+                raise RoomError("board_type must be 'random' or 'beginner'")
+            out[k] = v
+        elif k in bool_fields:
+            if not isinstance(v, bool):
+                raise RoomError(f"{k} must be a boolean")
+            out[k] = v
+    return out
 
 
 class RoomError(ValueError):
@@ -111,22 +174,25 @@ class Room:
         host_name: str,
         config: Optional[GameConfig] = None,
         turn_timeout_sec: Optional[float] = None,
+        dev_mode: bool = False,
     ) -> None:
         self.room_code = room_code
         self.config: GameConfig = config or GameConfig()
         self.turn_timeout_sec: Optional[float] = turn_timeout_sec  # None = relaxed friends mode
+        self.dev_mode: bool = bool(dev_mode)
         self.status: str = "lobby"  # "lobby" | "playing" | "finished"
         self.created_at: float = time.time()
         self.updated_at: float = self.created_at
         self.version: int = 1
         self.turn_started_at: float = self.created_at
+        self.subphase_started_at: float = self.created_at
 
         self._seat_seq: int = 1
         self._spec_seq: int = 0
         host_token = secrets.token_hex(16)
         host_seat = RoomSeat(
             player_id="p1",
-            name=host_name.strip() or "Player 1",
+            name=_sanitize_name(host_name, "Player 1"),
             token=host_token,
             color=DEFAULT_PLAYER_COLORS[0],
         )
@@ -199,12 +265,10 @@ class Room:
             for seat in self.seats:
                 if secrets.compare_digest(seat.token, token):
                     seat.last_seen = time.time()
-                    seat.connected = True
                     return seat.player_id, False, seat.name, seat.color
             for spec in self.spectators.values():
                 if secrets.compare_digest(spec.token, token):
                     spec.last_seen = time.time()
-                    spec.connected = True
                     return spec.spectator_id, True, spec.name, "slate"
         raise RoomError("Invalid token for this room")
 
@@ -220,9 +284,11 @@ class Room:
                         return spec, True
                 raise RoomError("Reconnect token does not match any spectator in this room")
 
+            if len(self.spectators) >= MAX_SPECTATORS_PER_ROOM:
+                raise RoomError(f"Spectator limit reached (max {MAX_SPECTATORS_PER_ROOM})")
             self._spec_seq += 1
             sid = f"spec{self._spec_seq}"
-            clean_name = (name or "").strip()[:16] or f"观战者 {self._spec_seq}"
+            clean_name = _sanitize_name(name, f"观战者 {self._spec_seq}")
             spec = Spectator(spectator_id=sid, name=clean_name, token=secrets.token_hex(16))
             self.spectators[sid] = spec
             self._bump()
@@ -247,7 +313,7 @@ class Room:
 
             self._seat_seq += 1
             pid = f"p{self._seat_seq}"
-            clean_name = (name or "").strip() or f"Player {self._seat_seq}"
+            clean_name = _sanitize_name(name, f"Player {self._seat_seq}")
             seat = RoomSeat(
                 player_id=pid,
                 name=clean_name,
@@ -267,10 +333,33 @@ class Room:
                 seat.connected = False
                 self._bump()
 
+    def _close_principal_streams(self, principal_id: str) -> None:
+        queues = self._subscribers.pop(principal_id, None) or []
+        for q in queues:
+            self._push_sentinel(q)
+
+    def _push_sentinel(self, q: queue.Queue) -> None:
+        try:
+            q.put_nowait(None)
+        except queue.Full:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                q.put_nowait(None)
+            except queue.Full:
+                pass
+
+    def is_empty_lobby(self) -> bool:
+        with self._lock:
+            return self.status == "lobby" and not any(not s.is_ai for s in self.seats)
+
     def leave(self, player_id: str) -> None:
         with self._lock:
             if player_id in self.spectators:
                 del self.spectators[player_id]
+                self._close_principal_streams(player_id)
                 self._bump()
                 return
             seat = self._find_seat_by_id(player_id)
@@ -280,10 +369,27 @@ class Room:
                 self.seats = [s for s in self.seats if s.player_id != player_id]
                 if self.first_player_id == player_id:
                     self.first_player_id = None
-                if self.seats and self.host_player_id == player_id:
-                    self.host_player_id = self.seats[0].player_id
+                next_human = next((s.player_id for s in self.seats if not s.is_ai), None)
+                if next_human is None:
+                    # No human players left in lobby -> clear AI seats so room can be evicted cleanly
+                    self.seats = []
+                    self.host_player_id = ""
+                elif self.host_player_id == player_id:
+                    self.host_player_id = next_human
+                self._close_principal_streams(player_id)
             else:
                 seat.connected = False
+                if self.host_player_id == player_id:
+                    next_host = next(
+                        (s.player_id for s in self.seats if not s.is_ai and s.connected and s.player_id != player_id),
+                        None,
+                    ) or next(
+                        (s.player_id for s in self.seats if not s.is_ai and s.player_id != player_id),
+                        None,
+                    )
+                    if next_host is not None:
+                        self.host_player_id = next_host
+                self._close_principal_streams(player_id)
             self._bump()
 
     def pick_color(self, player_id: str, color: str) -> None:
@@ -392,22 +498,11 @@ class Room:
             else:
                 base = GameConfig(**self.config.__dict__)
 
-            allowed_fields = {
-                "victory_points",
-                "board_type",
-                "balanced_dice",
-                "friendly_robber",
-                "infinite_bank",
-                "discard_limit",
-                "trade_timeout_sec",
-                "max_offers_per_turn",
-            }
-            for k, v in updates.items():
-                if k in allowed_fields:
-                    setattr(base, k, v)
+            validated = _validate_config_overrides(updates)
+            for k, v in validated.items():
+                setattr(base, k, v)
             if "turn_timeout_sec" in updates:
-                val = updates["turn_timeout_sec"]
-                self.turn_timeout_sec = None if val in (None, 0, "") else float(val)
+                self.turn_timeout_sec = _validate_turn_timeout(updates["turn_timeout_sec"])
 
             self.config = base
             self._bump()
@@ -419,6 +514,8 @@ class Room:
             seat = self._find_seat_by_id(target_player_id)
             if seat is None:
                 raise RoomError(f"Unknown seat: {target_player_id}")
+            if seat.is_ai:
+                raise RoomError("AI seats already act automatically")
             seat.autopilot = bool(enabled)
             self._bump()
 
@@ -493,7 +590,9 @@ class Room:
             )
             self.game_seq += 1
             self.status = "playing"
-            self.turn_started_at = time.time()
+            now_ts = time.time()
+            self.turn_started_at = now_ts
+            self.subphase_started_at = now_ts
             self._roll_wait_turn = -1
             self._roll_reminder_sent = False
             self.roll_reminder = None
@@ -510,6 +609,9 @@ class Room:
                 raise RoomError("1v1_fast mode requires exactly 2 players")
             if not (2 <= len(self.seats) <= 4):
                 raise RoomError("Need 2 to 4 players to start a rematch")
+
+            for s in self.seats:
+                s.autopilot = False
 
             rng = random.Random(seed)
             if self.first_player_id and any(s.player_id == self.first_player_id for s in self.seats):
@@ -530,12 +632,29 @@ class Room:
             )
             self.game_seq += 1
             self.status = "playing"
-            self.turn_started_at = time.time()
+            now_ts = time.time()
+            self.turn_started_at = now_ts
+            self.subphase_started_at = now_ts
             self._roll_wait_turn = -1
             self._roll_reminder_sent = False
             self.roll_reminder = None
             self._next_ai_step_at = 0.0
             self._bump()
+
+    def _sync_clocks(
+        self,
+        prev_actor: str,
+        prev_turn: int,
+        prev_phase: Phase,
+        now_ts: float,
+    ) -> None:
+        g = self.game
+        if g is None:
+            return
+        if g.turn_number != prev_turn or g.current_player_id != prev_actor:
+            self.turn_started_at = now_ts
+        if g.phase in (Phase.DISCARD, Phase.GOLD_PICK) and g.phase != prev_phase:
+            self.subphase_started_at = now_ts
 
     def handle_action(
         self,
@@ -549,7 +668,9 @@ class Room:
             if self.game is None or self.status != "playing":
                 raise RoomError("Game is not currently active")
             g = self.game
+            prev_actor = g.current_player_id
             prev_turn = g.turn_number
+            prev_phase = g.phase
 
             if action == "place_setup_settlement":
                 g.place_setup_settlement(player_id, int(payload["vertex_id"]))
@@ -558,8 +679,21 @@ class Room:
             elif action == "place_setup_ship":
                 g.place_setup_ship(player_id, int(payload["edge_id"]))
             elif action == "roll_dice":
-                forced = payload.get("forced_dice")
-                g.roll_dice(player_id, forced_dice=tuple(forced) if forced else None)
+                forced_pair: Optional[Tuple[int, int]] = None
+                if self.dev_mode and payload.get("forced_dice") is not None:
+                    raw = payload.get("forced_dice")
+                    if (
+                        not isinstance(raw, (list, tuple))
+                        or len(raw) != 2
+                        or isinstance(raw[0], bool)
+                        or isinstance(raw[1], bool)
+                    ):
+                        raise GameError("forced_dice must be a pair of integers [d1, d2]")
+                    try:
+                        forced_pair = (int(raw[0]), int(raw[1]))
+                    except (TypeError, ValueError) as exc:
+                        raise GameError("forced_dice must contain integers") from exc
+                g.roll_dice(player_id, forced_dice=forced_pair)
             elif action == "discard_resources":
                 g.discard_resources(player_id, dict(payload["cards"]))
             elif action == "pick_gold_resources":
@@ -623,8 +757,7 @@ class Room:
             else:
                 raise GameError(f"Unknown action: {action}")
 
-            if g.turn_number != prev_turn:
-                self.turn_started_at = now_ts
+            self._sync_clocks(prev_actor, prev_turn, prev_phase, now_ts)
             if g.phase != Phase.PRE_ROLL:
                 self.roll_reminder = None
             if g.phase == Phase.GAME_OVER:
@@ -633,11 +766,15 @@ class Room:
             self._bump(now_ts)
 
     def handle_dev_action(self, player_id: str, kind: str) -> None:
-        """Local dev helpers: quick-skip setup or grant resources."""
+        """Local dev helpers: quick-skip setup or grant resources (only when dev_mode=True)."""
         with self._lock:
+            if not self.dev_mode:
+                raise PermissionError("Dev actions are disabled")
             if self.game is None or self.status != "playing":
                 raise RoomError("Game is not currently active")
             if kind == "quick_start":
+                if player_id != self.host_player_id:
+                    raise RoomError("Only the host can quick-start")
                 self.game.dev_quick_start()
                 self.turn_started_at = time.time()
             elif kind == "fill_resources":
@@ -659,13 +796,15 @@ class Room:
         if g.phase == Phase.DISCARD:
             timed_out = (
                 self.turn_timeout_sec is not None
-                and (now_ts - self.turn_started_at) >= self.turn_timeout_sec
+                and (now_ts - self.subphase_started_at) >= self.turn_timeout_sec
             )
             acted = False
             for dpid in list(g.pending_discards.keys()):
                 if dpid not in g.pending_discards:
                     continue
                 seat = self._find_seat_by_id(dpid)
+                if seat and seat.is_ai:
+                    continue
                 if (seat and seat.autopilot) or timed_out:
                     need = g.pending_discards[dpid]
                     dp = g.players[dpid]
@@ -684,13 +823,15 @@ class Room:
         if g.phase == Phase.GOLD_PICK:
             timed_out = (
                 self.turn_timeout_sec is not None
-                and (now_ts - self.turn_started_at) >= self.turn_timeout_sec
+                and (now_ts - self.subphase_started_at) >= self.turn_timeout_sec
             )
             acted = False
             for gpid in list(g.pending_gold_picks.keys()):
                 if gpid not in g.pending_gold_picks:
                     continue
                 seat = self._find_seat_by_id(gpid)
+                if seat and seat.is_ai:
+                    continue
                 if (seat and seat.autopilot) or timed_out:
                     need = g.pending_gold_picks[gpid]
                     rem_bank = dict(g.bank)
@@ -712,9 +853,11 @@ class Room:
                 self.status = "finished"
             return acted
 
-        # Case 2: Active player is on autopilot OR turn timer expired
+        # Case 2: Active player is on autopilot OR turn timer expired (never preempt AI seats)
         active_id = g.current_player_id
         seat = self._find_seat_by_id(active_id)
+        if seat and seat.is_ai:
+            return False
         timed_out = (
             self.turn_timeout_sec is not None
             and (now_ts - self.turn_started_at) >= self.turn_timeout_sec
@@ -722,7 +865,9 @@ class Room:
         if not ((seat and seat.autopilot) or timed_out):
             return False
 
+        prev_actor = g.current_player_id
         prev_turn = g.turn_number
+        prev_phase = g.phase
         if g.phase in (Phase.SETUP_ROUND_1_SETTLEMENT, Phase.SETUP_ROUND_2_SETTLEMENT):
             v = g.rng.choice(g.legal_settlement_vertices(active_id, setup=True))
             g.place_setup_settlement(active_id, v)
@@ -776,8 +921,7 @@ class Room:
         else:
             return False
 
-        if g.turn_number != prev_turn:
-            self.turn_started_at = now_ts
+        self._sync_clocks(prev_actor, prev_turn, prev_phase, now_ts)
         if g.phase == Phase.GAME_OVER:
             self.status = "finished"
         return True
@@ -828,9 +972,12 @@ class Room:
             if self._sync_roll_reminder(now_ts):
                 changed = True
 
-            # Heuristic AI seats (paced with action-aware pauses so humans never miss moves)
+            # Heuristic AI seats (paused if human seats exist and all humans disconnected)
             ai_ids = {s.player_id for s in self.seats if s.is_ai}
-            if ai_ids and now_ts >= self._next_ai_step_at:
+            has_humans = any(not s.is_ai for s in self.seats)
+            human_online = (not has_humans) or any(not s.is_ai and s.connected for s in self.seats)
+            if ai_ids and human_online and now_ts >= self._next_ai_step_at:
+                prev_actor = self.game.current_player_id
                 prev_turn = self.game.turn_number
                 prev_phase = self.game.phase
                 prev_log_len = len(self.game.event_log)
@@ -865,8 +1012,7 @@ class Room:
                     else:
                         pause = AI_STEP_INTERVAL_SEC
                     self._next_ai_step_at = now_ts + pause
-                    if self.game.turn_number != prev_turn:
-                        self.turn_started_at = now_ts
+                    self._sync_clocks(prev_actor, prev_turn, prev_phase, now_ts)
                     if self.game.phase == Phase.GAME_OVER:
                         self.status = "finished"
                     changed = True
@@ -891,7 +1037,12 @@ class Room:
             now_ts = time.time() if now is None else now
             turn_remaining = None
             if self.status == "playing" and self.turn_timeout_sec is not None:
-                turn_remaining = max(0.0, round(self.turn_timeout_sec - (now_ts - self.turn_started_at), 1))
+                clock_base = (
+                    self.subphase_started_at
+                    if self.game and self.game.phase in (Phase.DISCARD, Phase.GOLD_PICK)
+                    else self.turn_started_at
+                )
+                turn_remaining = max(0.0, round(self.turn_timeout_sec - (now_ts - clock_base), 1))
 
             game_viewer = None if is_spectator else viewer_id
             return {
@@ -927,39 +1078,56 @@ class Room:
                 "game": project_game_state(self.game, game_viewer, now=now_ts) if self.game else None,
             }
 
-    def subscribe(self, principal_id: str) -> queue.Queue:
+    def subscribe(self, principal_id: str, track_presence: bool = True) -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=32)
         with self._lock:
-            self._subscribers.setdefault(principal_id, []).append(q)
-            seat = self._find_seat_by_id(principal_id)
-            if seat and not seat.connected:
-                seat.connected = True
-                seat.last_seen = time.time()
-                self._bump()
-            elif principal_id in self.spectators:
-                spec = self.spectators[principal_id]
-                if not spec.connected:
-                    spec.connected = True
-                    spec.last_seen = time.time()
+            queues = self._subscribers.setdefault(principal_id, [])
+            queues.append(q)
+            if track_presence:
+                while len(queues) > MAX_STREAMS_PER_PRINCIPAL:
+                    oldest = queues.pop(0)
+                    self._push_sentinel(oldest)
+                seat = self._find_seat_by_id(principal_id)
+                if seat and not seat.connected:
+                    seat.connected = True
+                    seat.last_seen = time.time()
                     self._bump()
+                elif principal_id in self.spectators:
+                    spec = self.spectators[principal_id]
+                    if not spec.connected:
+                        spec.connected = True
+                        spec.last_seen = time.time()
+                        self._bump()
         return q
 
-    def unsubscribe(self, principal_id: str, q: queue.Queue) -> None:
+    def unsubscribe(self, principal_id: str, q: queue.Queue, track_presence: bool = True) -> None:
         with self._lock:
             lst = self._subscribers.get(principal_id)
             if lst and q in lst:
                 lst.remove(q)
             if lst is not None and not lst:
                 self._subscribers.pop(principal_id, None)
-                seat = self._find_seat_by_id(principal_id)
-                if seat and seat.connected:
-                    seat.connected = False
-                    self._bump()
-                elif principal_id in self.spectators:
-                    spec = self.spectators[principal_id]
-                    if spec.connected:
-                        spec.connected = False
+                if track_presence:
+                    seat = self._find_seat_by_id(principal_id)
+                    if seat and seat.connected:
+                        seat.connected = False
                         self._bump()
+                    elif principal_id in self.spectators:
+                        spec = self.spectators[principal_id]
+                        if spec.connected:
+                            spec.connected = False
+                            self._bump()
+
+    def close_all_subscribers(self) -> None:
+        with self._lock:
+            for queues in list(self._subscribers.values()):
+                for q in queues:
+                    self._push_sentinel(q)
+            self._subscribers.clear()
+
+    def is_stale(self, now_ts: float, ttl_sec: float) -> bool:
+        with self._lock:
+            return (now_ts - self.updated_at) > ttl_sec and not self._subscribers
 
     def _notify_subscribers(self) -> None:
         for pid, queues in list(self._subscribers.items()):
@@ -969,18 +1137,22 @@ class Room:
                 except queue.Full:
                     try:
                         q.get_nowait()
-                        q.put_nowait(self.version)
                     except queue.Empty:
+                        pass
+                    try:
+                        q.put_nowait(self.version)
+                    except queue.Full:
                         pass
 
 
 class RoomManager:
     """Thread-safe registry of active rooms indexed by 4-digit room code."""
 
-    def __init__(self, stale_room_ttl_sec: float = 6 * 3600.0) -> None:
+    def __init__(self, stale_room_ttl_sec: float = 6 * 3600.0, dev_mode: bool = False) -> None:
         self._rooms: Dict[str, Room] = {}
         self._lock = threading.RLock()
         self.stale_room_ttl_sec = stale_room_ttl_sec
+        self.dev_mode: bool = bool(dev_mode)
 
     def _generate_code(self) -> str:
         for _ in range(200):
@@ -1001,28 +1173,21 @@ class RoomManager:
             ai_count = max(0, int(ai_count_raw or 0))
         except (TypeError, ValueError):
             ai_count = 0
-        turn_timeout = cfg_dict.pop("turn_timeout_sec", None)
-        if turn_timeout in (0, ""):
-            turn_timeout = None
-        elif turn_timeout is not None:
-            turn_timeout = float(turn_timeout)
-
-        allowed = {
-            "victory_points",
-            "board_type",
-            "balanced_dice",
-            "friendly_robber",
-            "infinite_bank",
-            "discard_limit",
-            "trade_timeout_sec",
-            "max_offers_per_turn",
-        }
-        filtered = {k: v for k, v in cfg_dict.items() if k in allowed}
+        turn_timeout = _validate_turn_timeout(cfg_dict.pop("turn_timeout_sec", None))
+        filtered = _validate_config_overrides(cfg_dict)
         config = GameConfig.for_mode(mode, **filtered)
 
         with self._lock:
+            if len(self._rooms) >= MAX_ROOMS:
+                raise RoomError("Server room capacity reached; please try again shortly")
             code = self._generate_code()
-            room = Room(code, host_name=host_name, config=config, turn_timeout_sec=turn_timeout)
+            room = Room(
+                code,
+                host_name=host_name,
+                config=config,
+                turn_timeout_sec=turn_timeout,
+                dev_mode=self.dev_mode,
+            )
             max_ai = room.max_players - 1
             for _ in range(min(ai_count, max_ai)):
                 room.add_ai(room.host_player_id)
@@ -1047,6 +1212,8 @@ class RoomManager:
         out: List[Dict[str, Any]] = []
         for r in rooms:
             with r._lock:
+                if r.status == "lobby" and not any(not s.is_ai for s in r.seats):
+                    continue
                 host = r._find_seat_by_id(r.host_player_id)
                 out.append(
                     {
@@ -1063,15 +1230,35 @@ class RoomManager:
         out.sort(key=lambda item: (item["status"] != "lobby", -item["players_count"], item["room_code"]))
         return out
 
+    def close_all_streams(self) -> None:
+        with self._lock:
+            rooms = list(self._rooms.values())
+        for room in rooms:
+            room.close_all_subscribers()
+
+    def remove_if_empty_lobby(self, room_code: str) -> None:
+        with self._lock:
+            room = self._rooms.get(room_code)
+            if room is not None and room.is_empty_lobby():
+                room.close_all_subscribers()
+                self._rooms.pop(room_code, None)
+
     def tick_all(self, now: Optional[float] = None) -> None:
         now_ts = time.time() if now is None else now
         with self._lock:
             rooms = list(self._rooms.values())
         stale_codes: List[str] = []
         for room in rooms:
-            room.tick(now_ts)
-            if (now_ts - room.updated_at) > self.stale_room_ttl_sec and not room._subscribers:
-                stale_codes.append(room.room_code)
+            try:
+                room.tick(now_ts)
+            except Exception:
+                print(f"[watchdog] room {room.room_code} tick failed:", file=sys.stderr)
+                traceback.print_exc(file=sys.stderr)
+            try:
+                if room.is_empty_lobby() or room.is_stale(now_ts, self.stale_room_ttl_sec):
+                    stale_codes.append(room.room_code)
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
         if stale_codes:
             with self._lock:
                 for code in stale_codes:

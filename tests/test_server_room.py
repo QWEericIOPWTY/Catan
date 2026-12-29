@@ -129,6 +129,51 @@ class TestProjectionAndRoom(unittest.TestCase):
         self.assertEqual(room.game.players[active_id].resources, before_hand)
         self.assertNotEqual(room.game.current_player_id, active_id)
 
+    def test_security_name_sanitization_stream_cap_and_watchdog_isolation(self):
+        # 1. Name sanitization & 16-char cap + dev_mode=False default blocks dev & forced_dice
+        mgr = RoomManager(stale_room_ttl_sec=10.0, dev_mode=False)
+        room, host = mgr.create_room('A"onclick="x\n\t' + "Z" * 30, {"mode": "1v1_fast"})
+        self.assertLessEqual(len(host.name), 16)
+        self.assertNotIn("\n", host.name)
+        self.assertNotIn("\t", host.name)
+
+        p2, _ = room.join(name="B" * 40)
+        self.assertEqual(len(p2.name), 16)
+        room.start_game(host.player_id, seed=5)
+        with self.assertRaises(PermissionError):
+            room.handle_dev_action(host.player_id, "fill_resources")
+
+        # forced_dice is ignored when dev_mode=False (does not crash even with bogus value)
+        room.game.phase = Phase.PRE_ROLL
+        active = room.game.current_player_id
+        room.handle_action(active, "roll_dice", {"forced_dice": ["bad", "input"]})
+        self.assertIsNotNone(room.game.last_roll)
+
+        # 2. Per-principal SSE stream cap evicts oldest queue with None sentinel
+        q1 = room.subscribe(host.player_id)
+        q2 = room.subscribe(host.player_id)
+        q3 = room.subscribe(host.player_id)
+        self.assertIsNone(q1.get_nowait())
+        room.unsubscribe(host.player_id, q2)
+        room.unsubscribe(host.player_id, q3)
+
+        # 3. tick_all isolates an exception in one broken room so healthy rooms still tick & GC
+        bad_room, _ = mgr.create_room("Broken")
+        good_room, _ = mgr.create_room("Healthy")
+        good_room.updated_at = 1.0  # stale
+
+        def exploding_tick(now=None):
+            raise RuntimeError("boom")
+
+        bad_room.tick = exploding_tick  # type: ignore[method-assign]
+        import io
+        from unittest.mock import patch
+        with patch("sys.stderr", new=io.StringIO()):
+            mgr.tick_all(now=100.0)
+        # Healthy stale room was still GC'd despite bad_room raising
+        with self.assertRaises(RoomError):
+            mgr.get_room(good_room.room_code)
+
 
 class TestLiveHTTPAndSSE(unittest.TestCase):
     def setUp(self):
@@ -266,7 +311,17 @@ class TestLiveHTTPAndSSE(unittest.TestCase):
             self.assertNotIn("resources", p)
             self.assertNotIn("dev_cards", p)
 
-        # 5. Dev quick_start + fill_resources + monotonic event seq + 30s roll reminder
+        # 5. Dev endpoints MUST be blocked (403) when server runs in default production mode
+        status, denied = _http_json(self.port, "POST", f"/api/rooms/{code}/dev", {"kind": "quick_start"}, token=t1)
+        self.assertEqual(status, 403)
+        self.assertFalse(denied["ok"])
+
+        # Enable dev_mode on this room to verify dev quick_start (host-only), fill_resources & 30s roll reminder
+        room = self.server.room_manager.get_room(code)
+        room.dev_mode = True
+        status, non_host_qs = _http_json(self.port, "POST", f"/api/rooms/{code}/dev", {"kind": "quick_start"}, token=t2)
+        self.assertEqual(status, 400)
+
         status, qs = _http_json(self.port, "POST", f"/api/rooms/{code}/dev", {"kind": "quick_start"}, token=t1)
         self.assertEqual(status, 200)
         self.assertEqual(qs["state"]["game"]["phase"], "PRE_ROLL")
@@ -278,7 +333,6 @@ class TestLiveHTTPAndSSE(unittest.TestCase):
         self.assertEqual(status, 200)
 
         # Verify 30s roll reminder fires once per turn and is not reset by chat
-        room = self.server.room_manager.get_room(code)
         room.tick(now=1000.0)
         self.assertIsNone(room.roll_reminder)
         room.push_chat(p2, False, "thinking...")
@@ -334,6 +388,74 @@ class TestLiveHTTPAndSSE(unittest.TestCase):
                     room.handle_action(cur, "place_setup_road", {"edge_id": e}, now=now)
         self.assertEqual(room.game.phase.value, "PRE_ROLL")
         self.assertEqual(room.game.turn_number, 1)
+
+    def test_host_transfer_empty_lobby_config_validation_timers_and_rematch(self):
+        mgr = RoomManager()
+        # 1. Config validation rejects invalid types & out-of-range values
+        room, host = mgr.create_room("Alice", {"mode": "standard", "ai_count": 1})
+        with self.assertRaises(RoomError):
+            room.update_config(host.player_id, {"victory_points": "10"})
+        with self.assertRaises(RoomError):
+            room.update_config(host.player_id, {"turn_timeout_sec": 5})
+        with self.assertRaises(RoomError):
+            room.update_config(host.player_id, {"board_type": "invalid"})
+
+        # 2. Lobby host leaving skips AI seat and promotes next human; last human leaving evicts empty lobby
+        p_human, _ = room.join(name="Bob")
+        self.assertTrue(room.seats[1].is_ai)
+        room.leave(host.player_id)
+        self.assertEqual(room.host_player_id, p_human.player_id)
+        self.assertFalse(room._find_seat_by_id(room.host_player_id).is_ai)
+
+        room.leave(p_human.player_id)
+        self.assertTrue(room.is_empty_lobby())
+        self.assertFalse(any(r["room_code"] == room.room_code for r in mgr.list_open_rooms()))
+        mgr.tick_all(now=time.time())
+        with self.assertRaises(RoomError):
+            mgr.get_room(room.room_code)
+
+        # 3. Long-poll subscribe(track_presence=False) never flips seat.connected to False
+        r2, h2 = mgr.create_room("Alice", {"mode": "1v1_fast", "turn_timeout_sec": 30})
+        b2, _ = r2.join(name="Bob")
+        q_lp = r2.subscribe(h2.player_id, track_presence=False)
+        r2.unsubscribe(h2.player_id, q_lp, track_presence=False)
+        self.assertTrue(h2.connected)
+
+        # 4. Setup handoffs reset turn_started_at & DISCARD gets its own subphase_started_at window
+        r2.start_game(h2.player_id, seed=19)
+        r2.turn_started_at = 100.0
+        first_pid = r2.game.current_player_id
+        v1 = r2.game.legal_settlement_vertices(first_pid, setup=True)[0]
+        r2.handle_action(first_pid, "place_setup_settlement", {"vertex_id": v1}, now=110.0)
+        e1 = r2.game.legal_road_edges(first_pid, must_connect_vertex=v1)[0]
+        r2.handle_action(first_pid, "place_setup_road", {"edge_id": e1}, now=112.0)
+        # Active player switched to second player -> turn_started_at reset to 112.0
+        self.assertEqual(r2.turn_started_at, 112.0)
+
+        # Simulate timeout on PRE_ROLL rolling a 7 -> DISCARD must NOT auto-discard innocent Bob immediately
+        r2.game.phase = Phase.PRE_ROLL
+        r2.game.current_player_index = r2.game.player_order.index(h2.player_id)
+        r2.game.players[b2.player_id].resources = {"wood": 5, "brick": 5, "sheep": 0, "wheat": 0, "ore": 0}
+        r2.turn_started_at = 200.0
+        r2.subphase_started_at = 200.0
+        # Trigger DISCARD via human rolling 7 at t=235 (after turn_started_at expired)
+        r2.dev_mode = True
+        r2.handle_action(h2.player_id, "roll_dice", {"forced_dice": [3, 4]}, now=235.0)
+        self.assertEqual(r2.game.phase, Phase.DISCARD)
+        self.assertEqual(r2.subphase_started_at, 235.0)
+        # At t=236 (only 1s into discard), Bob's cards MUST NOT be auto-discarded
+        r2.tick(now=236.0)
+        self.assertIn(b2.player_id, r2.game.pending_discards)
+        # At t=266 (31s into discard >= 30s timeout), Bob times out and autopilot discards
+        r2.tick(now=266.0)
+        self.assertNotIn(b2.player_id, r2.game.pending_discards)
+
+        # 5. Rematch resets autopilot=False on all seats
+        r2.set_autopilot(h2.player_id, b2.player_id, True)
+        r2.status = "finished"
+        r2.game.phase = Phase.GAME_OVER
+        r2.rematch(h2.player_id, seed=20)
+        self.assertFalse(b2.autopilot)
 
 
 if __name__ == "__main__":

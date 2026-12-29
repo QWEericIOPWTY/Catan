@@ -146,11 +146,11 @@ class DiceDeck:
                 self._reshuffle()
             d1, d2 = self._deck.pop()
             if d1 + d2 == 7 and self.consecutive_sevens >= 2:
-                has_non_seven = any(a + b != 7 for a, b in self._deck)
-                if has_non_seven:
-                    self._deck.append((d1, d2))
-                    self.rng.shuffle(self._deck)
-                    d1, d2 = self._deck.pop()
+                if any(a + b != 7 for a, b in self._deck):
+                    while d1 + d2 == 7:
+                        self._deck.append((d1, d2))
+                        self.rng.shuffle(self._deck)
+                        d1, d2 = self._deck.pop()
 
         if d1 + d2 == 7:
             self.consecutive_sevens += 1
@@ -316,10 +316,15 @@ class CatanGame:
         self.trade_offer_seq: int = 0
         self.offers_created_this_turn: int = 0
 
-        # Victory & audit log
+        # Victory, cumulative stats & audit log
         self.winner_id: Optional[str] = None
         self._event_seq: int = 0
         self.event_log: List[dict] = []
+        self.dice_counts: Dict[int, int] = {n: 0 for n in range(2, 13)}
+        self.player_stats: Dict[str, Dict[str, int]] = {
+            pid: {"rolls": 0, "builds": 0, "trades": 0, "dev_cards": 0}
+            for pid in self.player_order
+        }
 
     # ------------------------------------------------------------------
     # Basic queries
@@ -337,6 +342,41 @@ class CatanGame:
         entry = {"seq": self._event_seq, "type": event_type, "turn": self.turn_number}
         entry.update(data)
         self.event_log.append(entry)
+        if len(self.event_log) > 500:
+            self.event_log = self.event_log[-500:]
+
+        # Maintain lossless cumulative game stats (independent of event_log truncation)
+        if event_type == "dice_rolled":
+            total = data.get("total")
+            if isinstance(total, int) and 2 <= total <= 12:
+                self.dice_counts[total] = self.dice_counts.get(total, 0) + 1
+            pid = data.get("player_id")
+            if pid in self.player_stats:
+                self.player_stats[pid]["rolls"] += 1
+        elif event_type in (
+            "built_road",
+            "built_road_free",
+            "built_ship",
+            "built_ship_free",
+            "built_settlement",
+            "upgraded_city",
+        ):
+            pid = data.get("player_id")
+            if pid in self.player_stats:
+                self.player_stats[pid]["builds"] += 1
+        elif event_type == "bank_trade":
+            pid = data.get("player_id")
+            if pid in self.player_stats:
+                self.player_stats[pid]["trades"] += 1
+        elif event_type == "trade_completed":
+            for key in ("initiator_id", "counterparty_id"):
+                pid = data.get(key)
+                if pid in self.player_stats:
+                    self.player_stats[pid]["trades"] += 1
+        elif event_type == "bought_dev_card":
+            pid = data.get("player_id")
+            if pid in self.player_stats:
+                self.player_stats[pid]["dev_cards"] += 1
 
     def _require_active(self, player_id: str) -> PlayerState:
         if player_id != self.current_player_id:
@@ -631,7 +671,7 @@ class CatanGame:
                 continue
             if tile.id == self.robber_tile_id:
                 continue
-            if self.config.friendly_robber:
+            if self.config.friendly_robber and tile.terrain != "desert":
                 blocks_protected = False
                 for vid in tile.vertex_ids:
                     b = self.buildings.get(vid)
@@ -1580,6 +1620,7 @@ class CatanGame:
             if not self._can_afford(responder, offer.want):
                 raise GameError("Insufficient resources to accept trade")
             offer.responses[player_id] = "accepted"
+            offer.counter_offers.pop(player_id, None)
             self._log("trade_accepted", offer_id=offer_id, player_id=player_id)
         elif response == "reject":
             offer.responses[player_id] = "rejected"

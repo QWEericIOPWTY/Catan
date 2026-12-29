@@ -137,7 +137,9 @@ export class BoardView {
     }
     cancelAnimationFrame(this.vbAnim);
     cancelAnimationFrame(this.panFrame);
+    cancelAnimationFrame(this.tintFrame);
     this.panFrame = 0;
+    this.tintFrame = 0;
     this.board = null;
     this.boardSig = null;
     this.isMultiIsland = false;
@@ -253,10 +255,14 @@ export class BoardView {
   }
 
   _initPanZoom() {
+    let pointerDown = false;
     let dragging = false;
+    let startClientX = 0;
+    let startClientY = 0;
     let lastClientX = 0;
     let lastClientY = 0;
     let pinchDist = 0;
+    let suppressClickUntil = 0;
 
     this.viewport.addEventListener(
       "wheel",
@@ -270,19 +276,40 @@ export class BoardView {
       { passive: false }
     );
 
+    this.viewport.addEventListener(
+      "click",
+      (e) => {
+        if (performance.now() < suppressClickUntil) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
+      true
+    );
+
     this.viewport.addEventListener("pointerdown", (e) => {
       if (this.introHandle) {
         this.introHandle.finish();
         this.introHandle = null;
       }
-      if (e.target.closest(".legal-target") || !this.vb) return;
-      dragging = true;
+      if (!this.vb || (e.pointerType === "mouse" && e.button !== 0)) return;
+      pointerDown = true;
+      dragging = false;
+      startClientX = e.clientX;
+      startClientY = e.clientY;
       lastClientX = e.clientX;
       lastClientY = e.clientY;
     });
 
     window.addEventListener("pointermove", (e) => {
-      if (!dragging || !this.vb) return;
+      if (!pointerDown || !this.vb) return;
+      if (!dragging) {
+        if (Math.hypot(e.clientX - startClientX, e.clientY - startClientY) < 6) return;
+        dragging = true;
+        lastClientX = e.clientX;
+        lastClientY = e.clientY;
+        return;
+      }
       const p0 = this._svgPoint(lastClientX, lastClientY);
       const p1 = this._svgPoint(e.clientX, e.clientY);
       lastClientX = e.clientX;
@@ -293,14 +320,19 @@ export class BoardView {
       this._scheduleApplyVB();
     });
 
-    window.addEventListener("pointerup", () => {
+    const endPointer = () => {
+      if (dragging) suppressClickUntil = performance.now() + 200;
+      pointerDown = false;
       dragging = false;
-    });
+    };
+    window.addEventListener("pointerup", endPointer);
+    window.addEventListener("pointercancel", endPointer);
 
     this.viewport.addEventListener(
       "touchstart",
       (e) => {
         if (e.touches.length === 2) {
+          pointerDown = false;
           dragging = false;
           pinchDist = Math.hypot(
             e.touches[0].clientX - e.touches[1].clientX,
@@ -320,15 +352,23 @@ export class BoardView {
             e.touches[0].clientX - e.touches[1].clientX,
             e.touches[0].clientY - e.touches[1].clientY
           );
-          const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
-          const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-          const pt = this._svgPoint(midX, midY);
-          this.zoomAt(dist / pinchDist, pt.x, pt.y, false, true);
-          pinchDist = dist;
+          if (dist > 0) {
+            const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+            const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+            const pt = this._svgPoint(midX, midY);
+            this.zoomAt(dist / pinchDist, pt.x, pt.y, false, true);
+            pinchDist = dist;
+          }
         }
       },
       { passive: false }
     );
+
+    const endTouch = (e) => {
+      if (e.touches.length < 2) pinchDist = 0;
+    };
+    this.viewport.addEventListener("touchend", endTouch, { passive: true });
+    this.viewport.addEventListener("touchcancel", endTouch, { passive: true });
   }
 
   // ---------- Board Initialization (once per game) ----------

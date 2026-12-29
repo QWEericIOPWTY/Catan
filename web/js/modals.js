@@ -11,7 +11,9 @@ function esc(str) {
   return String(str ?? "")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
 const DEV_ICON_MAP = {
@@ -30,12 +32,25 @@ export class ModalManager {
     this.actions = actions; // { sendAction, showToast, returnToLobby, rematch }
     this.currentModal = null;
     this.peeking = false;
+    this.latestRoomState = null;
 
     this.resumeBtn.addEventListener("click", () => {
       this.peeking = false;
       this.resumeBtn.classList.add("hidden");
-      if (this.currentModal) this.backdrop.classList.remove("hidden");
+      if (this.currentModal) {
+        this.backdrop.classList.remove("hidden");
+        if (this.latestRoomState) {
+          if (this.currentModal.type === "trade") this.renderTrade(this.latestRoomState);
+          else if (this.currentModal.type === "discard") this.renderDiscard(this.latestRoomState);
+          else if (this.currentModal.type === "gold_pick") this.renderGoldPick(this.latestRoomState);
+          else if (this.currentModal.type === "dev") this.renderDevCards(this.latestRoomState);
+        }
+      }
     });
+  }
+
+  setRoomState(roomState) {
+    this.latestRoomState = roomState;
   }
 
   close() {
@@ -88,9 +103,12 @@ export class ModalManager {
     }
     const cg = { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 };
     const cw = { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 };
+    const prevCounter = offer.counter_offers?.[me.player_id];
+    const baseGive = prevCounter ? prevCounter.give : offer.give;
+    const baseWant = prevCounter ? prevCounter.want : offer.want;
     for (const r of RESOURCES) {
-      cg[r] = offer.give[r] || 0;
-      cw[r] = Math.min(me.resources[r] || 0, offer.want[r] || 0);
+      cg[r] = baseGive?.[r] || 0;
+      cw[r] = Math.min(me.resources[r] || 0, baseWant?.[r] || 0);
     }
     this.box.classList.remove("gold-pick-modal");
     this.currentModal = {
@@ -124,6 +142,7 @@ export class ModalManager {
   }
 
   renderTrade(roomState) {
+    this.latestRoomState = roomState;
     const g = roomState.game;
     const me = g.players.find((p) => p.player_id === roomState.viewer_id);
     if (!me) return;
@@ -133,6 +152,26 @@ export class ModalManager {
     const counterOffer = st.counterOfferId ? openOffers.find((o) => o.offer_id === st.counterOfferId) : null;
     if (st.counterOfferId && !counterOffer) {
       st.counterOfferId = null;
+    }
+
+    // Clamp stale draft values against live hand & bank stock
+    for (const r of RESOURCES) {
+      const avail = me.resources?.[r] || 0;
+      if ((st.give[r] || 0) > avail) st.give[r] = avail;
+      if ((st.counterWant[r] || 0) > avail) st.counterWant[r] = avail;
+    }
+    if (st.bankGive) {
+      const rate = me.bank_rates?.[st.bankGive] || 4;
+      if ((me.resources?.[st.bankGive] || 0) < rate) {
+        st.bankGive = null;
+        st.bankReceive = null;
+      }
+    }
+    if (st.bankReceive) {
+      const hasStock = Boolean(g.config.infinite_bank) || (g.bank?.[st.bankReceive] || 0) > 0;
+      if (!st.bankGive || st.bankReceive === st.bankGive || !hasStock) {
+        st.bankReceive = null;
+      }
     }
 
     let bodyHtml = `
@@ -402,15 +441,20 @@ export class ModalManager {
     const cSubmit = this.box.querySelector("#c-submit");
     if (cSubmit) {
       cSubmit.onclick = async () => {
+        const oid = st.counterOfferId;
+        const cg = { ...st.counterGive };
+        const cw = { ...st.counterWant };
+        if (!oid) return;
         const ok = await this.actions.sendAction("respond_trade", {
-          offer_id: st.counterOfferId,
+          offer_id: oid,
           response: "counter",
-          counter_give: st.counterGive,
-          counter_want: st.counterWant,
+          counter_give: cg,
+          counter_want: cw,
         });
         if (ok) {
           st.counterOfferId = null;
           this.actions.showToast("已发送还价报价");
+          if (this.isOpen("trade") && this.latestRoomState) this.renderTrade(this.latestRoomState);
         }
       };
     }
@@ -424,9 +468,12 @@ export class ModalManager {
     const submitBtn = this.box.querySelector("#t-submit-offer");
     if (submitBtn) {
       submitBtn.onclick = async () => {
-        const ok = await this.actions.sendAction("propose_trade", { give: st.give, want: st.want });
+        const giveCopy = { ...st.give };
+        const wantCopy = { ...st.want };
+        const ok = await this.actions.sendAction("propose_trade", { give: giveCopy, want: wantCopy });
         if (ok) {
           for (const r of RESOURCES) { st.give[r] = 0; st.want[r] = 0; }
+          if (this.isOpen("trade") && this.latestRoomState) this.renderTrade(this.latestRoomState);
         }
       };
     }
@@ -458,11 +505,18 @@ export class ModalManager {
     const execBank = this.box.querySelector("#t-exec-bank");
     if (execBank) {
       execBank.onclick = async () => {
+        const bg = st.bankGive;
+        const br = st.bankReceive;
+        if (!bg || !br) return;
         const ok = await this.actions.sendAction("bank_trade", {
-          give_resource: st.bankGive,
-          receive_resource: st.bankReceive,
+          give_resource: bg,
+          receive_resource: br,
         });
-        if (ok) { st.bankGive = null; st.bankReceive = null; }
+        if (ok) {
+          st.bankGive = null;
+          st.bankReceive = null;
+          if (this.isOpen("trade") && this.latestRoomState) this.renderTrade(this.latestRoomState);
+        }
       };
     }
   }
@@ -635,11 +689,15 @@ export class ModalManager {
   }
 
   renderDevCards(roomState) {
+    this.latestRoomState = roomState;
     const g = roomState.game;
     const me = g.players.find((p) => p.player_id === roomState.viewer_id);
     if (!me) return;
     const playableSet = new Set(g.legal_actions.playable_dev_cards || []);
     const st = this.currentModal;
+    const isInf = Boolean(g.config?.infinite_bank);
+    const totalBank = isInf ? 99 : RESOURCES.reduce((s, r) => s + (g.bank?.[r] || 0), 0);
+    const yopExpected = totalBank >= 2 ? 2 : 1;
 
     const counts = {};
     for (const c of me.dev_cards || []) counts[c] = (counts[c] || 0) + 1;
@@ -683,15 +741,37 @@ export class ModalManager {
     }
 
     if (st.subMode === "year_of_plenty") {
+      // Clamp picks against live bank stock
+      const pickCounts = { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 };
+      const validPicks = [];
+      for (const r of st.yopPicks) {
+        if (validPicks.length >= yopExpected) break;
+        const stock = isInf ? 99 : (g.bank?.[r] || 0);
+        if (pickCounts[r] < stock) {
+          pickCounts[r] += 1;
+          validPicks.push(r);
+        }
+      }
+      st.yopPicks = validPicks;
       html += `
         <div class="trade-alert-card" style="border-color:#0f6e62;">
-          <div><strong>选择 2 张要从银行领取的资源（已选 ${st.yopPicks.length}/2）</strong></div>
+          <div><strong>选择 ${yopExpected} 张要从银行领取的资源（已选 ${st.yopPicks.length}/${yopExpected}）</strong></div>
           <div class="trade-grid">
-            ${RESOURCES.map((r) => `<button class="trade-res-btn" data-yop="${r}">${RESOURCE_META[r].svg}<div>${RESOURCE_META[r].label}</div></button>`).join("")}
+            ${RESOURCES.map((r) => {
+              const stock = isInf ? "∞" : (g.bank?.[r] || 0);
+              const pickedN = pickCounts[r] || 0;
+              const rem = isInf ? 99 : (g.bank?.[r] || 0) - pickedN;
+              const canPick = st.yopPicks.length < yopExpected && rem > 0;
+              return `<button class="trade-res-btn ${pickedN > 0 ? "picked" : ""}" data-yop="${r}" ${!canPick ? "disabled" : ""}>
+                ${RESOURCE_META[r].svg}
+                <div>${RESOURCE_META[r].label}${pickedN > 0 ? ` ×${pickedN}` : ""}</div>
+                <div style="font-size:11px;color:#6c5b43;">库 ${stock}</div>
+              </button>`;
+            }).join("")}
           </div>
           <div style="display:flex;gap:6px;margin-top:6px;">
             <button id="yop-clear" class="btn btn-ghost btn-sm">重选</button>
-            <button id="yop-go" class="btn btn-teal btn-sm" ${st.yopPicks.length < 1 ? "disabled" : ""}>确认领取</button>
+            <button id="yop-go" class="btn btn-teal btn-sm" ${st.yopPicks.length !== yopExpected ? "disabled" : ""}>确认领取 (${st.yopPicks.length}/${yopExpected})</button>
           </div>
         </div>
       `;
@@ -721,7 +801,7 @@ export class ModalManager {
     });
     this.box.querySelectorAll("[data-yop]").forEach((b) => {
       b.onclick = () => {
-        if (st.yopPicks.length < 2) st.yopPicks.push(b.dataset.yop);
+        if (st.yopPicks.length < yopExpected) st.yopPicks.push(b.dataset.yop);
         this.renderDevCards(roomState);
       };
     });
@@ -746,13 +826,19 @@ export class ModalManager {
   openSteal(roomState) {
     const targets = roomState.game.legal_actions.steal_targets || [];
     if (!targets.length) return;
+    const isPirate = roomState.game.active_raider === "pirate";
+    const sig = `${isPirate ? "p" : "r"}:${targets.map((pid) => {
+      const p = roomState.game.players.find((x) => x.player_id === pid);
+      return `${pid}:${p ? p.hand_size : 0}`;
+    }).join(",")}`;
+    if (this.currentModal && this.currentModal.type === "steal" && this.currentModal.sig === sig) {
+      return;
+    }
     this.box.classList.remove("gold-pick-modal");
-    this.currentModal = { type: "steal" };
+    this.currentModal = { type: "steal", sig };
     this.peeking = false;
     this.resumeBtn.classList.add("hidden");
     this.backdrop.classList.remove("hidden");
-
-    const isPirate = roomState.game.active_raider === "pirate";
     const rows = targets.map((pid) => {
       const p = roomState.game.players.find((x) => x.player_id === pid);
       return `<button class="btn btn-teal btn-block" data-steal="${pid}" style="margin-top:8px;background:${PLAYER_COLORS[p.color]};">

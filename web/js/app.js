@@ -771,6 +771,11 @@ async function refreshOpenRooms() {
   try {
     const res = await api.listRooms();
     const rooms = res.rooms || [];
+    const cntBadge = $("open-rooms-count");
+    if (cntBadge) {
+      cntBadge.textContent = String(rooms.length);
+      cntBadge.classList.toggle("hidden", rooms.length === 0);
+    }
     if (!rooms.length) {
       list.innerHTML = `<div class="muted-tip">暂无在线房间，可直接创建一间</div>`;
       return;
@@ -937,36 +942,136 @@ function onRoomState(snap) {
 
 const COLOR_LABELS = { red: "红", blue: "蓝", green: "绿", purple: "紫" };
 
+const MODE_SHOWCASE = {
+  standard: {
+    img: "/assets/opt/mode-standard.webp",
+    badge: "经典卡坦岛",
+    title: "标准局 · 经典拓荒",
+    desc: "19 块经典六边形岛屿，官方 A–R 螺旋公平布点与 9 座海岸港口，率先达成 10 分称霸卡坦岛。",
+    pills: ["3–4 人", "10 胜利分", "6/8 不相邻"],
+  },
+  "1v1_fast": {
+    img: "/assets/opt/mode-1v1.webp",
+    badge: "双人快节奏",
+    title: "1v1 极速对决",
+    desc: "专为双人优化的高节奏对局：默认平衡骰子池、友善强盗与 9 张弃牌上限，直奔 15 分决胜。",
+    pills: ["2 人对决", "15 胜利分", "默认平衡骰"],
+  },
+  seafarers_shores: {
+    img: "/assets/opt/mode-shores.webp",
+    badge: "航海家扩展",
+    title: "新海岸 · 远航拓土",
+    desc: "造船跨越海峡探索多座外岛与金河，抢占 +2 VP 外岛登陆奖励，并用海盗船封锁对手航线。",
+    pills: ["2–4 人", "14 胜利分", "船只 + 金河 + 海盗"],
+  },
+  seafarers_fog: {
+    img: "/assets/opt/mode-fog.webp",
+    badge: "航海家扩展",
+    title: "迷雾岛 · 未知海域",
+    desc: "42 格动态迷雾海域，航船触碰迷雾即时翻开随机陆地/金河并奖励资源，每局都是全新航图。",
+    pills: ["2–4 人", "12 胜利分", "动态翻雾 + 发现奖"],
+  },
+};
+
+function updateModeShowcase(mode) {
+  const info = MODE_SHOWCASE[mode] || MODE_SHOWCASE.standard;
+  const img = $("mode-hero-img");
+  if (img) {
+    img.src = info.img;
+    img.alt = `${info.title}预览`;
+  }
+  if ($("mode-hero-badge")) $("mode-hero-badge").textContent = info.badge;
+  if ($("mode-hero-title")) $("mode-hero-title").textContent = info.title;
+  if ($("mode-hero-desc")) $("mode-hero-desc").textContent = info.desc;
+  if ($("mode-hero-pills")) {
+    $("mode-hero-pills").innerHTML = info.pills.map((p) => `<span class="hero-pill">${esc(p)}</span>`).join("");
+  }
+
+  // Sync visual radio cards
+  document.querySelectorAll("[data-mode-card]").forEach((card) => {
+    const selected = card.dataset.modeCard === mode;
+    card.classList.toggle("is-selected", selected);
+    const radio = card.querySelector('input[type="radio"]');
+    if (radio) radio.checked = selected;
+  });
+
+  // Seafarers uses dedicated multi-island maps; disable base board selector gracefully
+  const boardSel = $("cfg-board");
+  if (boardSel) {
+    const isSea = mode === "seafarers_shores" || mode === "seafarers_fog";
+    boardSel.disabled = isSea;
+    boardSel.title = isSea ? "航海家模式使用专属多岛航图" : "";
+  }
+}
+
 function renderWaitingRoom(snap) {
   $("wait-room-code").textContent = snap.room_code;
   const c = snap.config;
   const modeText = MODE_LABELS[c.mode] || "标准局";
+  const modeInfo = MODE_SHOWCASE[c.mode] || MODE_SHOWCASE.standard;
+  if ($("wait-mode-badge")) $("wait-mode-badge").textContent = modeText;
+  if ($("wait-hero-img")) $("wait-hero-img").src = modeInfo.img;
+
   const isSeafarers = c.mode === "seafarers_shores" || c.mode === "seafarers_fog";
   const mapText = isSeafarers
     ? (c.mode === "seafarers_fog" ? "42格动态迷雾海域" : "官方航海多岛图")
     : (c.board_type === "beginner" ? "新手平衡图" : "官方螺旋公平图");
-  $("wait-config-summary").textContent =
-    `模式：${modeText} · 目标 ${c.victory_points} 分 · ${mapText}` +
-    (c.balanced_dice ? " · 平衡骰子" : "") +
-    (c.friendly_robber ? " · 友善强盗" : "") +
-    (c.infinite_bank ? " · 无限银行" : "");
+
+  const rulePills = [
+    `🗺 ${mapText}`,
+    `🏆 目标 ${c.victory_points} 分`,
+    snap.turn_timeout_sec ? `⏱ 限时 ${Math.round(snap.turn_timeout_sec)}s` : "☕ 宽松不限时",
+  ];
+  if (c.balanced_dice) rulePills.push("🎲 平衡骰子");
+  if (c.friendly_robber) rulePills.push("🛡 友善强盗");
+  if (c.infinite_bank) rulePills.push("🏦 无限银行");
+  $("wait-config-summary").innerHTML = rulePills.map((t) => `<span class="cfg-pill">${esc(t)}</span>`).join("");
 
   $("wait-seat-count").textContent = snap.seats.length;
   $("wait-max-players").textContent = snap.max_players;
   const isHost = !snap.is_spectator && snap.viewer_id === snap.host_player_id;
-  $("wait-seats-list").innerHTML = snap.seats.map((s) => `
-    <div class="seat-row">
-      <div style="display:flex;align-items:center;gap:6px;">
-        <span class="seat-dot ${s.connected ? "on" : "off"}"></span>
-        <span class="seat-color-pill" style="background:${PLAYER_COLORS[s.color] || "#888"};"></span>
-        <span>${esc(s.name)}${s.player_id === snap.host_player_id ? " [房主]" : ""}${s.is_ai ? " [电脑]" : ""}</span>
-      </div>
-      <div style="display:flex;align-items:center;gap:6px;">
-        <span style="font-size:12px;color:#6c5b43;">${s.player_id === snap.viewer_id ? "（你）" : ""}</span>
+
+  const seatCards = snap.seats.map((s) => {
+    const pColor = PLAYER_COLORS[s.color] || "#888";
+    const isMe = s.player_id === snap.viewer_id;
+    const isSeatHost = s.player_id === snap.host_player_id;
+    const initial = esc((s.name || "?").slice(0, 1).toUpperCase());
+    return `
+      <div class="seat-row seat-card ${isMe ? "is-me" : ""}" style="--seat-accent:${pColor};">
+        <div class="seat-main">
+          <div class="seat-crest" style="background:${pColor};">${initial}</div>
+          <div class="seat-info">
+            <div class="seat-name-line">
+              <span class="seat-dot ${s.connected ? "on" : "off"}" title="${s.connected ? "在线" : "离线"}"></span>
+              <span class="seat-name">${esc(s.name)}</span>
+              ${isMe ? `<span class="seat-tag me">你</span>` : ""}
+            </div>
+            <div class="seat-role-line">
+              ${isSeatHost ? `<span class="seat-tag host">👑 房主</span>` : ""}
+              ${s.is_ai ? `<span class="seat-tag ai">🤖 电脑 AI</span>` : (!isSeatHost ? `<span class="seat-tag">好友</span>` : "")}
+            </div>
+          </div>
+        </div>
         ${isHost && s.is_ai ? `<button type="button" class="btn btn-ghost btn-sm" data-remove-ai="${s.player_id}">移除</button>` : ""}
       </div>
-    </div>
-  `).join("");
+    `;
+  });
+
+  const emptyCount = Math.max(0, (snap.max_players || 4) - snap.seats.length);
+  for (let i = 0; i < emptyCount; i++) {
+    seatCards.push(`
+      <div class="seat-row seat-card seat-empty">
+        <div class="seat-main">
+          <div class="seat-crest empty">?</div>
+          <div class="seat-info">
+            <div class="seat-name-line"><span class="seat-name">空位 · 等待加入</span></div>
+            <div class="seat-role-line"><span class="seat-tag">分享房号或添加 AI</span></div>
+          </div>
+        </div>
+      </div>
+    `);
+  }
+  $("wait-seats-list").innerHTML = seatCards.join("");
 
   $("wait-seats-list").querySelectorAll("[data-remove-ai]").forEach((btn) => {
     btn.onclick = async () => {
@@ -1819,22 +1924,22 @@ function renderEventLog(g) {
 }
 
 // ==================== WIRE UP UI CONTROLS ====================
-$("tab-create").onclick = () => {
-  $("tab-create").classList.add("active");
-  $("tab-join").classList.remove("active");
-  $("panel-create").classList.remove("hidden");
-  $("panel-join").classList.add("hidden");
-};
-$("tab-join").onclick = () => {
-  $("tab-join").classList.add("active");
-  $("tab-create").classList.remove("active");
-  $("panel-join").classList.remove("hidden");
-  $("panel-create").classList.add("hidden");
-  refreshOpenRooms();
-};
+function switchLobbyTab(which) {
+  const isCreate = which === "create";
+  $("tab-create").classList.toggle("active", isCreate);
+  $("tab-join").classList.toggle("active", !isCreate);
+  $("tab-create").setAttribute("aria-selected", String(isCreate));
+  $("tab-join").setAttribute("aria-selected", String(!isCreate));
+  $("panel-create").classList.toggle("hidden", !isCreate);
+  $("panel-join").classList.toggle("hidden", isCreate);
+  if (!isCreate) refreshOpenRooms();
+}
 
-$("cfg-mode").onchange = () => {
-  const mode = $("cfg-mode").value;
+$("tab-create").onclick = () => switchLobbyTab("create");
+$("tab-join").onclick = () => switchLobbyTab("join");
+
+function applyModeSelection(mode) {
+  $("cfg-mode").value = mode;
   const is1v1 = mode === "1v1_fast";
   if (mode === "1v1_fast") $("cfg-vp").value = "15";
   else if (mode === "seafarers_shores") $("cfg-vp").value = "14";
@@ -1845,10 +1950,23 @@ $("cfg-mode").onchange = () => {
   $("cfg-friendly-robber").checked = is1v1;
   const aiSel = $("cfg-ai-count");
   if (is1v1 && Number(aiSel.value) > 1) aiSel.value = "1";
-};
+  updateModeShowcase(mode);
+}
 
-$("btn-create-room").onclick = async () => {
+$("cfg-mode").onchange = () => applyModeSelection($("cfg-mode").value);
+document.querySelectorAll('input[name="lobby_mode"]').forEach((radio) => {
+  radio.addEventListener("change", () => {
+    if (radio.checked) applyModeSelection(radio.value);
+  });
+});
+updateModeShowcase($("cfg-mode").value);
+
+let lobbySubmitting = false;
+
+async function submitCreateRoom() {
+  if (lobbySubmitting) return;
   showLobbyError("lobby-error", "");
+  const btn = $("btn-create-room");
   const name = $("create-name").value.trim() || "Host";
   const config = {
     mode: $("cfg-mode").value,
@@ -1860,37 +1978,71 @@ $("btn-create-room").onclick = async () => {
     turn_timeout_sec: $("cfg-timeout").value ? Number($("cfg-timeout").value) : null,
     ai_count: Number($("cfg-ai-count").value || 0),
   };
+  lobbySubmitting = true;
+  if (btn) btn.disabled = true;
   try {
     const res = await api.createRoom(name, config);
     enterRoom(res.room_code, res.player_id, res.token, res.state);
   } catch (err) {
     showLobbyError("lobby-error", err.message);
+  } finally {
+    lobbySubmitting = false;
+    if (btn) btn.disabled = false;
   }
-};
+}
 
-$("btn-join-room").onclick = async () => {
+$("panel-create").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  submitCreateRoom();
+});
+
+async function submitJoinRoom() {
+  if (lobbySubmitting) return;
   showLobbyError("lobby-error", "");
   const code = $("join-code").value.trim();
   const name = $("join-name").value.trim() || "Player";
-  if (!code) { showLobbyError("lobby-error", "请输入 4 位房间号"); return; }
+  if (!code) {
+    showLobbyError("lobby-error", "请输入 4 位房间号");
+    $("join-code")?.focus();
+    return;
+  }
+  const btn = $("btn-join-room");
+  lobbySubmitting = true;
+  if (btn) btn.disabled = true;
   try {
     const res = await api.joinRoom(code, name);
     enterRoom(res.room_code, res.player_id, res.token, res.state, false);
   } catch (err) {
     showLobbyError("lobby-error", err.message);
+  } finally {
+    lobbySubmitting = false;
+    if (btn) btn.disabled = false;
   }
-};
+}
+
+$("panel-join").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  submitJoinRoom();
+});
 
 $("btn-spectate-room").onclick = async () => {
+  if (lobbySubmitting) return;
   showLobbyError("lobby-error", "");
   const code = $("join-code").value.trim();
   const name = $("join-name").value.trim() || "观战者";
-  if (!code) { showLobbyError("lobby-error", "请输入 4 位房间号"); return; }
+  if (!code) {
+    showLobbyError("lobby-error", "请输入 4 位房间号");
+    $("join-code")?.focus();
+    return;
+  }
+  lobbySubmitting = true;
   try {
     const res = await api.spectateRoom(code, name);
     enterRoom(res.room_code, res.player_id, res.token, res.state, true);
   } catch (err) {
     showLobbyError("lobby-error", err.message);
+  } finally {
+    lobbySubmitting = false;
   }
 };
 

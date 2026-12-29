@@ -4,148 +4,325 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>CATAN 线上联机版</title>
-  <link rel="stylesheet" href="/styles.css?v=20261229a" />
+  <link rel="stylesheet" href="/styles.css?v=20261229b" />
 </head>
 <body>
-  <!-- ==================== LOBBY SCREEN ==================== -->
-  <div id="lobby-screen" class="screen">
-    <div class="lobby-card parchment-card">
-      <div class="lobby-header">
-        <div class="logo-badge">CATAN</div>
-        <p class="subtitle">好友公网联机 · 桌面 / iPad / 手机三端适配</p>
-      </div>
-
-      <div id="reconnect-banner" class="reconnect-banner hidden">
-        <span>检测到上次未结束房间 <strong id="reconnect-code"></strong></span>
-        <div class="reconnect-actions">
-          <button id="btn-reconnect" class="btn btn-teal btn-sm">一键重连</button>
-          <button id="btn-clear-session" class="btn btn-ghost btn-sm">忽略</button>
-        </div>
-      </div>
-
-      <div class="lobby-tabs">
-        <button id="tab-create" class="tab-btn active">创建房间</button>
-        <button id="tab-join" class="tab-btn">加入房间</button>
-      </div>
-
-      <!-- Create Room Form -->
-      <div id="panel-create" class="lobby-panel">
-        <label class="field-label">你的昵称
-          <input id="create-name" type="text" maxlength="16" placeholder="例如：Gabriel" />
-        </label>
-        <div class="config-grid">
-          <label class="field-label">对局模式
-            <select id="cfg-mode">
-              <option value="standard">标准局（3–4人 · 10分）</option>
-              <option value="1v1_fast">1v1 极速局（2人 · 15分）</option>
-              <option value="seafarers_shores">航海家：新海岸（2–4人 · 14分）</option>
-              <option value="seafarers_fog">航海家：迷雾岛（2–4人 · 12分）</option>
-            </select>
-          </label>
-          <label class="field-label">获胜目标分
-            <select id="cfg-vp">
-              <option value="8">8 分（极速）</option>
-              <option value="10" selected>10 分（标准）</option>
-              <option value="12">12 分（长局）</option>
-              <option value="14">14 分（航海家推荐）</option>
-              <option value="15">15 分（1v1推荐）</option>
-            </select>
-          </label>
-          <label class="field-label">地图类型
-            <select id="cfg-board">
-              <option value="random" selected>随机公平图（6/8不相邻）</option>
-              <option value="beginner">新手平衡固定图</option>
-            </select>
-          </label>
-          <label class="field-label">回合限时
-            <select id="cfg-timeout">
-              <option value="" selected>好友宽松（不限时）</option>
-              <option value="60">60 秒</option>
-              <option value="90">90 秒</option>
-            </select>
-          </label>
-          <label class="field-label">电脑 AI 对手
-            <select id="cfg-ai-count">
-              <option value="0" selected>不添加（纯好友）</option>
-              <option value="1">1 个电脑 AI</option>
-              <option value="2">2 个电脑 AI</option>
-              <option value="3">3 个电脑 AI</option>
-            </select>
-          </label>
-        </div>
-        <div class="checkbox-row">
-          <label><input id="cfg-balanced-dice" type="checkbox" /> 平衡骰子池（防连7）</label>
-          <label><input id="cfg-friendly-robber" type="checkbox" /> 友善强盗（&lt;3分免劫）</label>
-          <label><input id="cfg-infinite-bank" type="checkbox" /> 无限银行库存</label>
-        </div>
-        <button id="btn-create-room" class="btn btn-teal btn-block">创建房间并获取邀请码</button>
-      </div>
-
-      <!-- Join Room Form -->
-      <div id="panel-join" class="lobby-panel hidden">
-        <label class="field-label">4 位房间号
-          <input id="join-code" type="text" maxlength="4" inputmode="numeric" placeholder="例如：4821" />
-        </label>
-        <label class="field-label">你的昵称
-          <input id="join-name" type="text" maxlength="16" placeholder="例如：Nox" />
-        </label>
-        <div class="join-btn-row">
-          <button id="btn-join-room" class="btn btn-teal" style="flex:2;">加入房间</button>
-          <button id="btn-spectate-room" class="btn btn-parchment" style="flex:1;">观战</button>
-        </div>
-
-        <div class="open-rooms-box">
-          <div class="open-rooms-head">
-            <span>在线房间列表</span>
-            <button id="btn-refresh-rooms" class="btn btn-ghost btn-sm" type="button">刷新</button>
+  <!-- ==================== LOBBY SCREEN (CAPTAIN'S DESK) ==================== -->
+  <div id="lobby-screen" class="screen lobby-screen">
+    <div class="lobby-shell">
+      <!-- Left Showcase Column: Brand Crest + Dynamic Mode Preview + Resource Emblems -->
+      <aside class="lobby-showcase" aria-label="游戏模式导览">
+        <div class="showcase-wood-frame">
+          <div class="lobby-brand">
+            <div class="logo-crest-row">
+              <span class="compass-ornament" aria-hidden="true">✦</span>
+              <div class="logo-badge">CATAN</div>
+              <span class="compass-ornament" aria-hidden="true">✦</span>
+            </div>
+            <p class="subtitle">卡坦岛线上桌游 · 好友公网联机 · 三端适配</p>
           </div>
-          <div id="open-rooms-list" class="open-rooms-list">
-            <div class="muted-tip">暂无在线房间</div>
+
+          <div class="mode-hero-card">
+            <div class="mode-hero-media">
+              <img
+                id="mode-hero-img"
+                src="/assets/opt/mode-standard.webp"
+                alt="标准局地图预览"
+                width="640"
+                height="360"
+                fetchpriority="high"
+                decoding="async"
+              />
+              <div class="mode-hero-scrim"></div>
+              <span id="mode-hero-badge" class="mode-hero-badge">经典卡坦岛</span>
+            </div>
+            <div class="mode-hero-body">
+              <h2 id="mode-hero-title" class="mode-hero-title">标准局 · 经典拓荒</h2>
+              <p id="mode-hero-desc" class="mode-hero-desc">
+                19 块经典六边形岛屿，官方 A–R 螺旋公平布点与 9 座海岸港口，率先达成 10 分称霸卡坦岛。
+              </p>
+              <div id="mode-hero-pills" class="mode-hero-pills">
+                <span class="hero-pill">3–4 人</span>
+                <span class="hero-pill">10 胜利分</span>
+                <span class="hero-pill">6/8 不相邻</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="lobby-res-strip" aria-label="五大核心资源">
+            <div class="res-emblem-row">
+              <img src="/assets/opt/icon-brick.webp" alt="砖块" width="32" height="32" decoding="async" />
+              <img src="/assets/opt/icon-wood.webp" alt="木材" width="32" height="32" decoding="async" />
+              <img src="/assets/opt/icon-sheep.webp" alt="羊毛" width="32" height="32" decoding="async" />
+              <img src="/assets/opt/icon-wheat.webp" alt="小麦" width="32" height="32" decoding="async" />
+              <img src="/assets/opt/icon-ore.webp" alt="矿石" width="32" height="32" decoding="async" />
+            </div>
+            <div class="lobby-feature-tags">
+              <span>🌐 公网直连</span>
+              <span>🤖 智能 AI</span>
+              <span>👁 实时观战</span>
+            </div>
           </div>
         </div>
-      </div>
+      </aside>
 
-      <div id="lobby-error" class="error-toast hidden"></div>
+      <!-- Right Control Scroll: Create / Join & Spectate -->
+      <main class="lobby-card parchment-card">
+        <div class="lobby-card-beam">
+          <span class="beam-title">港口酒馆 · 启航建房</span>
+          <span class="beam-sub">无需注册 · 4位房号秒开局</span>
+        </div>
+
+        <div class="lobby-card-inner">
+          <div id="reconnect-banner" class="reconnect-banner hidden" role="status">
+            <span>检测到未结束房间 <strong id="reconnect-code"></strong></span>
+            <div class="reconnect-actions">
+              <button id="btn-reconnect" type="button" class="btn btn-teal btn-sm">一键重连</button>
+              <button id="btn-clear-session" type="button" class="btn btn-ghost btn-sm">忽略</button>
+            </div>
+          </div>
+
+          <div class="lobby-tabs" role="tablist" aria-label="大厅操作切换">
+            <button id="tab-create" type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-create">
+              ⚓ 创建房间
+            </button>
+            <button id="tab-join" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-join">
+              🧭 加入 / 观战 <span id="open-rooms-count" class="tab-count hidden">0</span>
+            </button>
+          </div>
+
+          <!-- Create Room Form -->
+          <form id="panel-create" class="lobby-panel" role="tabpanel" aria-labelledby="tab-create" novalidate>
+            <div class="field-group">
+              <label class="field-label" for="create-name">你的昵称</label>
+              <input
+                id="create-name"
+                name="create_name"
+                type="text"
+                maxlength="16"
+                autocomplete="nickname"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                enterkeyhint="next"
+                placeholder="例如：Gabriel"
+              />
+            </div>
+
+            <!-- Visual 2x2 Mode Picker Cards (accessible radio group synced with #cfg-mode) -->
+            <fieldset class="mode-fieldset">
+              <legend class="field-label">选择对局模式</legend>
+              <select id="cfg-mode" name="mode" class="visually-hidden" aria-hidden="true" tabindex="-1">
+                <option value="standard" selected>标准局（3–4人 · 10分）</option>
+                <option value="1v1_fast">1v1 极速局（2人 · 15分）</option>
+                <option value="seafarers_shores">航海家：新海岸（2–4人 · 14分）</option>
+                <option value="seafarers_fog">航海家：迷雾岛（2–4人 · 12分）</option>
+              </select>
+              <div class="mode-cards-grid" id="mode-cards-grid">
+                <label class="mode-card is-selected" data-mode-card="standard">
+                  <input type="radio" name="lobby_mode" value="standard" class="visually-hidden" checked />
+                  <img src="/assets/opt/mode-standard.webp" alt="" width="640" height="360" decoding="async" />
+                  <span class="mode-card-check" aria-hidden="true">✓</span>
+                  <div class="mode-card-caption">
+                    <span class="mode-card-name">标准局</span>
+                    <span class="mode-card-meta">3–4人 · 10分</span>
+                  </div>
+                </label>
+                <label class="mode-card" data-mode-card="1v1_fast">
+                  <input type="radio" name="lobby_mode" value="1v1_fast" class="visually-hidden" />
+                  <img src="/assets/opt/mode-1v1.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
+                  <span class="mode-card-check" aria-hidden="true">✓</span>
+                  <div class="mode-card-caption">
+                    <span class="mode-card-name">1v1 极速局</span>
+                    <span class="mode-card-meta">2人 · 15分</span>
+                  </div>
+                </label>
+                <label class="mode-card" data-mode-card="seafarers_shores">
+                  <input type="radio" name="lobby_mode" value="seafarers_shores" class="visually-hidden" />
+                  <img src="/assets/opt/mode-shores.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
+                  <span class="mode-card-check" aria-hidden="true">✓</span>
+                  <div class="mode-card-caption">
+                    <span class="mode-card-name">航海：新海岸</span>
+                    <span class="mode-card-meta">2–4人 · 14分</span>
+                  </div>
+                </label>
+                <label class="mode-card" data-mode-card="seafarers_fog">
+                  <input type="radio" name="lobby_mode" value="seafarers_fog" class="visually-hidden" />
+                  <img src="/assets/opt/mode-fog.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
+                  <span class="mode-card-check" aria-hidden="true">✓</span>
+                  <div class="mode-card-caption">
+                    <span class="mode-card-name">航海：迷雾岛</span>
+                    <span class="mode-card-meta">2–4人 · 12分</span>
+                  </div>
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="config-grid">
+              <div class="field-group">
+                <label class="field-label" for="cfg-vp">获胜目标分</label>
+                <select id="cfg-vp" name="victory_points">
+                  <option value="8">8 分（极速）</option>
+                  <option value="10" selected>10 分（标准）</option>
+                  <option value="12">12 分（长局）</option>
+                  <option value="14">14 分（新海岸推荐）</option>
+                  <option value="15">15 分（1v1 推荐）</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="cfg-board">地图类型</label>
+                <select id="cfg-board" name="board_type">
+                  <option value="random" selected>随机公平图（6/8不相邻）</option>
+                  <option value="beginner">新手平衡固定图</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="cfg-timeout">回合限时</label>
+                <select id="cfg-timeout" name="turn_timeout_sec">
+                  <option value="" selected>好友宽松（不限时）</option>
+                  <option value="60">60 秒</option>
+                  <option value="90">90 秒</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="cfg-ai-count">电脑 AI 对手</label>
+                <select id="cfg-ai-count" name="ai_count">
+                  <option value="0" selected>不添加（纯好友）</option>
+                  <option value="1">1 个电脑 AI</option>
+                  <option value="2">2 个电脑 AI</option>
+                  <option value="3">3 个电脑 AI</option>
+                </select>
+              </div>
+            </div>
+
+            <fieldset class="rule-fieldset">
+              <legend class="field-label">可选进阶规则</legend>
+              <div class="checkbox-row rule-toggles">
+                <label class="rule-pill"><input id="cfg-balanced-dice" name="balanced_dice" type="checkbox" /><span>🎲 平衡骰子池（防连7）</span></label>
+                <label class="rule-pill"><input id="cfg-friendly-robber" name="friendly_robber" type="checkbox" /><span>🛡 友善强盗（&lt;3分免劫）</span></label>
+                <label class="rule-pill"><input id="cfg-infinite-bank" name="infinite_bank" type="checkbox" /><span>🏦 无限银行库存</span></label>
+              </div>
+            </fieldset>
+
+            <button id="btn-create-room" type="submit" class="btn btn-teal btn-block btn-lobby-cta">
+              ⚓ 创建房间并获取邀请码
+            </button>
+          </form>
+
+          <!-- Join / Spectate Room Form -->
+          <form id="panel-join" class="lobby-panel hidden" role="tabpanel" aria-labelledby="tab-join" novalidate>
+            <div class="join-fields-row">
+              <div class="field-group">
+                <label class="field-label" for="join-code">4 位房间号</label>
+                <input
+                  id="join-code"
+                  name="join_code"
+                  class="code-input"
+                  type="text"
+                  maxlength="4"
+                  inputmode="numeric"
+                  pattern="\d{4}"
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  enterkeyhint="next"
+                  placeholder="4821"
+                />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="join-name">你的昵称</label>
+                <input
+                  id="join-name"
+                  name="join_name"
+                  type="text"
+                  maxlength="16"
+                  autocomplete="nickname"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  enterkeyhint="done"
+                  placeholder="例如：Nox"
+                />
+              </div>
+            </div>
+            <div class="join-btn-row">
+              <button id="btn-join-room" type="submit" class="btn btn-teal btn-lobby-cta" style="flex:2;">🧭 加入房间</button>
+              <button id="btn-spectate-room" type="button" class="btn btn-parchment" style="flex:1;">👁 观战</button>
+            </div>
+
+            <div class="open-rooms-box">
+              <div class="open-rooms-head">
+                <span>📜 港口公告栏 · 在线房间</span>
+                <button id="btn-refresh-rooms" class="btn btn-ghost btn-sm" type="button">刷新列表</button>
+              </div>
+              <div id="open-rooms-list" class="open-rooms-list">
+                <div class="muted-tip">暂无在线房间</div>
+              </div>
+            </div>
+          </form>
+
+          <div id="lobby-error" class="error-toast hidden" role="alert" aria-live="polite"></div>
+        </div>
+      </main>
     </div>
   </div>
 
-  <!-- ==================== WAITING ROOM SCREEN ==================== -->
-  <div id="waiting-screen" class="screen hidden">
-    <div class="lobby-card parchment-card">
-      <div class="waiting-top">
-        <div>
-          <div class="room-code-label">房间号</div>
-          <div id="wait-room-code" class="room-code-big">----</div>
+  <!-- ==================== WAITING ROOM SCREEN (PORT TAVERN) ==================== -->
+  <div id="waiting-screen" class="screen lobby-screen hidden">
+    <div class="waiting-card parchment-card">
+      <div class="waiting-hero" id="waiting-hero">
+        <img
+          id="wait-hero-img"
+          src="/assets/opt/mode-standard.webp"
+          alt=""
+          width="640"
+          height="360"
+          decoding="async"
+        />
+        <div class="waiting-hero-scrim"></div>
+        <div class="waiting-top">
+          <div>
+            <div class="room-code-label">邀请房间号 · <span id="wait-mode-badge">标准局</span></div>
+            <div id="wait-room-code" class="room-code-big">----</div>
+          </div>
+          <button id="btn-copy-invite" type="button" class="btn btn-gold">📋 复制邀请链接</button>
         </div>
-        <button id="btn-copy-invite" class="btn btn-gold">复制邀请链接</button>
       </div>
 
-      <div id="wait-config-summary" class="config-summary"></div>
+      <div class="waiting-body">
+        <div id="wait-config-summary" class="config-summary"></div>
 
-      <div class="seats-box">
-        <div class="seats-title">已入座玩家（<span id="wait-seat-count">0</span>/<span id="wait-max-players">4</span>）</div>
-        <div id="wait-seats-list" class="seats-list"></div>
+        <div class="seats-box">
+          <div class="seats-title">
+            <span>⚔ 已入座玩家（<span id="wait-seat-count">0</span>/<span id="wait-max-players">4</span>）</span>
+            <span class="seats-hint">满 2 人即可开局</span>
+          </div>
+          <div id="wait-seats-list" class="seats-list seats-grid"></div>
+        </div>
+
+        <div class="wait-controls-grid">
+          <div id="wait-color-wrap" class="wait-option-row">
+            <span class="wait-opt-label">你的徽章颜色</span>
+            <div id="wait-color-picker" class="color-picker-row"></div>
+          </div>
+
+          <div id="wait-first-player-wrap" class="wait-option-row hidden">
+            <label class="wait-opt-label" for="wait-first-player">先手顺序（房主）</label>
+            <select id="wait-first-player" class="wait-select"></select>
+          </div>
+        </div>
+
+        <div id="wait-spectators-tip" class="muted-tip hidden"></div>
+
+        <div class="waiting-actions">
+          <button id="btn-add-ai" class="btn btn-gold btn-block hidden" type="button">＋ 添加电脑 AI 对手</button>
+          <button id="btn-start-game" type="button" class="btn btn-teal btn-block btn-lobby-cta hidden">🎲 开始游戏（掷骰排座）</button>
+          <div id="wait-nonhost-tip" class="muted-tip hidden">等待房主开启对局…</div>
+          <button id="btn-leave-waiting" type="button" class="btn btn-ghost btn-block">退出房间</button>
+        </div>
+        <div id="waiting-error" class="error-toast hidden" role="alert" aria-live="polite"></div>
       </div>
-
-      <div id="wait-color-wrap" class="wait-option-row">
-        <span class="wait-opt-label">选择你的颜色</span>
-        <div id="wait-color-picker" class="color-picker-row"></div>
-      </div>
-
-      <div id="wait-first-player-wrap" class="wait-option-row hidden">
-        <span class="wait-opt-label">先手顺序（房主）</span>
-        <select id="wait-first-player" class="wait-select"></select>
-      </div>
-
-      <div id="wait-spectators-tip" class="muted-tip hidden"></div>
-
-      <div class="waiting-actions">
-        <button id="btn-add-ai" class="btn btn-gold btn-block hidden" type="button">＋ 添加电脑 AI 对手</button>
-        <button id="btn-start-game" class="btn btn-teal btn-block hidden">开始游戏（掷骰排座）</button>
-        <div id="wait-nonhost-tip" class="muted-tip hidden">等待房主开始游戏…</div>
-        <button id="btn-leave-waiting" class="btn btn-ghost btn-block">退出房间</button>
-      </div>
-      <div id="waiting-error" class="error-toast hidden"></div>
     </div>
   </div>
 

@@ -955,7 +955,7 @@ const COLOR_LABELS = { red: "红", blue: "蓝", green: "绿", purple: "紫" };
 const MODE_SHOWCASE = {
   standard: {
     expansion: "base",
-    img: "/assets/opt/hero-base.webp",
+    img: "/assets/opt/hero-base.webp?v=20261230b",
     badge: "基础版 · 经典",
     stars: "推荐 ★★★",
     title: "经典标准局 · 拓荒卡坦",
@@ -967,7 +967,7 @@ const MODE_SHOWCASE = {
   },
   "1v1_fast": {
     expansion: "base",
-    img: "/assets/opt/hero-base.webp",
+    img: "/assets/opt/hero-base.webp?v=20261230b",
     badge: "基础版 · 双人",
     stars: "节奏 ★★☆",
     title: "1v1 极速对决 · 双人争锋",
@@ -979,7 +979,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_shores: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-seafarers.webp",
+    img: "/assets/opt/hero-seafarers.webp?v=20261230b",
     badge: "航海家扩展 · 剧本 01",
     stars: "复杂度 ★☆☆",
     title: "剧本 01 · 新海岸",
@@ -991,7 +991,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_four_islands: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-four-islands.webp",
+    img: "/assets/opt/hero-sf-four-islands.webp?v=20261230b",
     badge: "航海家扩展 · 剧本 02",
     stars: "复杂度 ★☆☆",
     title: "剧本 02 · 四岛群岛",
@@ -1003,7 +1003,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_fog: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-fog.webp",
+    img: "/assets/opt/hero-sf-fog.webp?v=20261230b",
     badge: "航海家扩展 · 剧本 03",
     stars: "复杂度 ★★☆",
     title: "剧本 03 · 迷雾岛",
@@ -1015,7 +1015,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_desert: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-desert.webp",
+    img: "/assets/opt/hero-sf-desert.webp?v=20261230b",
     badge: "航海家扩展 · 剧本 04",
     stars: "复杂度 ★★☆",
     title: "剧本 04 · 穿越沙漠",
@@ -1027,7 +1027,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_tribe: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-tribe.webp",
+    img: "/assets/opt/hero-sf-tribe.webp?v=20261230b",
     badge: "航海家扩展 · 剧本 05",
     stars: "复杂度 ★★☆",
     title: "剧本 05 · 遗忘的部族",
@@ -1039,7 +1039,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_cloth: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-cloth.webp",
+    img: "/assets/opt/hero-sf-cloth.webp?v=20261230b",
     badge: "航海家扩展 · 剧本 06",
     stars: "复杂度 ★★☆",
     title: "剧本 06 · 卡坦岛的布匹",
@@ -1051,7 +1051,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_pirates: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-pirates.webp",
+    img: "/assets/opt/hero-sf-pirates.webp?v=20261230b",
     badge: "航海家扩展 · 剧本 07",
     stars: "复杂度 ★★★",
     title: "剧本 07 · 海盗群岛",
@@ -1063,7 +1063,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_wonders: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-wonders.webp",
+    img: "/assets/opt/hero-sf-wonders.webp?v=20261230b",
     badge: "航海家扩展 · 剧本 08",
     stars: "复杂度 ★★★",
     title: "剧本 08 · 卡坦岛的奇观",

@@ -482,7 +482,7 @@ html, body {
   display: block;
   border-radius: 10px;
   overflow: hidden;
-  aspect-ratio: 16 / 10;
+  aspect-ratio: 3 / 2;
   cursor: pointer;
   border: 2px solid #bfa26e;
   background: #17344a;
@@ -3525,8 +3525,8 @@ html, body {
   margin-bottom: 7px;
 }
 .msb-head img {
-  width: 96px;
-  height: 64px;
+  width: 108px;
+  height: 72px;
   object-fit: cover;
   border-radius: 7px;
   flex-shrink: 0;

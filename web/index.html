@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>CATAN 线上联机版</title>
-  <link rel="stylesheet" href="/styles.css?v=20261230b" />
+  <link rel="stylesheet" href="/styles.css?v=20261230c" />
 </head>
 <body>
   <!-- ==================== LOBBY SCREEN (CAPTAIN'S DESK) ==================== -->
@@ -25,7 +25,7 @@
             <div class="mode-hero-media">
               <img
                 id="mode-hero-img"
-                src="/assets/opt/hero-base.webp?v=20261230b"
+                src="/assets/opt/hero-base.webp?v=20261230c"
                 alt="标准局地图预览"
                 width="1248"
                 height="832"
@@ -234,7 +234,7 @@
               <!-- Mobile compact dossier brief (shown only on <= 820px where left showcase is hidden) -->
               <div id="mobile-scenario-brief" class="mobile-scenario-brief" data-expansion-theme="base">
                 <div class="msb-head">
-                  <img id="msb-img" src="/assets/opt/hero-base.webp?v=20261230b" alt="" width="108" height="72" decoding="async" />
+                  <img id="msb-img" src="/assets/opt/hero-base.webp?v=20261230c" alt="" width="108" height="72" decoding="async" />
                   <div class="msb-head-text">
                     <div class="msb-kicker"><span id="msb-badge">基础版 · 经典</span> · <span id="msb-stars">推荐 ★★★</span></div>
                     <div id="msb-title" class="msb-title">经典标准局 · 拓荒卡坦</div>
@@ -362,10 +362,10 @@
       <div class="waiting-hero" id="waiting-hero">
         <img
           id="wait-hero-img"
-          src="/assets/opt/mode-standard.webp"
+          src="/assets/opt/hero-base.webp?v=20261230c"
           alt=""
-          width="640"
-          height="360"
+          width="1248"
+          height="832"
           decoding="async"
         />
         <div class="waiting-hero-scrim"></div>
@@ -380,6 +380,20 @@
 
       <div class="waiting-body">
         <div id="wait-config-summary" class="config-summary"></div>
+
+        <section id="wait-scenario-guide" class="wait-scenario-guide" data-expansion-theme="base" aria-label="本局剧本玩法提示">
+          <button id="btn-wait-guide-toggle" type="button" class="wait-guide-toggle" aria-expanded="true" aria-controls="wait-guide-body">
+            <span class="wait-guide-head-left">
+              <span id="wait-guide-kicker" class="wait-guide-kicker">📜 本局目标与操作</span>
+              <span id="wait-guide-win-short" class="wait-guide-win-short">🏆 率先达到 10 胜利分</span>
+            </span>
+            <span class="wait-guide-chevron-wrap">
+              <span id="wait-guide-toggle-lbl" class="wait-guide-toggle-lbl">收起</span>
+              <span class="wait-guide-chevron" aria-hidden="true">▾</span>
+            </span>
+          </button>
+          <div id="wait-guide-body" class="wait-guide-body"></div>
+        </section>
 
         <div class="seats-box">
           <div class="seats-title">
@@ -437,6 +451,16 @@
         </div>
       </div>
       <div id="desktop-bank-strip" class="desktop-bank-strip parchment-card" title="点击展开完整统计面板"></div>
+      <div id="desktop-goal-card" class="desktop-goal-card parchment-card is-collapsed" data-expansion-theme="base">
+        <button id="btn-desktop-goal-toggle" type="button" class="desktop-goal-toggle" aria-expanded="false" aria-controls="desktop-goal-body">
+          <span class="desktop-goal-head-main">
+            <span class="desktop-goal-ico" aria-hidden="true">🏆</span>
+            <span id="desktop-goal-summary" class="desktop-goal-summary">目标：10 胜利分</span>
+          </span>
+          <span class="desktop-goal-chevron" aria-hidden="true">▾</span>
+        </button>
+        <div id="desktop-goal-body" class="desktop-goal-body"></div>
+      </div>
     </aside>
 
     <!-- Center Board Stage -->
@@ -464,6 +488,10 @@
             </button>
             <button id="btn-zoom-reset" class="icon-btn" title="重置视角" aria-label="重置视角">
               <svg viewBox="0 0 24 24" class="tool-svg"><circle cx="12" cy="12" r="5"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
+            </button>
+            <button id="btn-toggle-guide" class="icon-btn icon-btn-labeled" title="本局剧本目标与基础操作" aria-label="玩法提示">
+              <svg viewBox="0 0 24 24" class="tool-svg"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 19.5V5.5"/><line x1="9" y1="8" x2="16" y2="8"/><line x1="9" y1="12" x2="16" y2="12"/></svg>
+              <span class="btn-lbl">玩法</span>
             </button>
             <button id="btn-toggle-log" class="icon-btn icon-btn-labeled" title="战报" aria-label="战报">
               <svg viewBox="0 0 24 24" class="tool-svg"><line x1="5" y1="7" x2="19" y2="7"/><line x1="5" y1="12" x2="19" y2="12"/><line x1="5" y1="17" x2="15" y2="17"/></svg>
@@ -641,6 +669,6 @@
     <div id="dev-popup-card" class="dev-popup-card"></div>
   </div>
 
-  <script type="module" src="/js/app.js?v=20261230b"></script>
+  <script type="module" src="/js/app.js?v=20261230c"></script>
 </body>
 </html>

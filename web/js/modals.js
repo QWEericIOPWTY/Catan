@@ -47,10 +47,30 @@ export class ModalManager {
         }
       }
     });
+
+    this.backdrop.addEventListener("click", (ev) => {
+      if (ev.target !== this.backdrop || !this.currentModal) return;
+      if (this.currentModal.type === "scenario_guide" || this.currentModal.type === "wonders") {
+        this.close();
+      }
+    });
+
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape" || !this.currentModal) return;
+      if (this.currentModal.type === "scenario_guide" || this.currentModal.type === "wonders") {
+        this.close();
+      }
+    });
   }
 
   setRoomState(roomState) {
     this.latestRoomState = roomState;
+  }
+
+  _resetModalClasses() {
+    this.backdrop.classList.remove("is-sheet-backdrop");
+    this.box.classList.remove("gold-pick-modal", "scenario-guide-modal");
+    delete this.box.dataset.expansionTheme;
   }
 
   close() {
@@ -58,7 +78,7 @@ export class ModalManager {
     this.peeking = false;
     this.backdrop.classList.add("hidden");
     this.resumeBtn.classList.add("hidden");
-    this.box.classList.remove("gold-pick-modal");
+    this._resetModalClasses();
     this.box.innerHTML = "";
   }
 
@@ -75,7 +95,7 @@ export class ModalManager {
 
   // ==================== 1. TRADE MODAL (FIG 3 STYLE) ====================
   openTrade(roomState, defaultTab = "players") {
-    this.box.classList.remove("gold-pick-modal");
+    this._resetModalClasses();
     this.currentModal = {
       type: "trade",
       tab: defaultTab,
@@ -110,7 +130,7 @@ export class ModalManager {
       cg[r] = baseGive?.[r] || 0;
       cw[r] = Math.min(me.resources[r] || 0, baseWant?.[r] || 0);
     }
-    this.box.classList.remove("gold-pick-modal");
+    this._resetModalClasses();
     this.currentModal = {
       type: "trade",
       tab: "players",
@@ -122,6 +142,7 @@ export class ModalManager {
       bankGive: null,
       bankReceive: null,
     };
+    this._resetModalClasses();
     this.peeking = false;
     this.resumeBtn.classList.add("hidden");
     this.backdrop.classList.remove("hidden");
@@ -529,7 +550,7 @@ export class ModalManager {
       if (!this.peeking) this.renderDiscard(roomState);
       return;
     }
-    this.box.classList.remove("gold-pick-modal");
+    this._resetModalClasses();
     this.currentModal = {
       type: "discard",
       picked: { brick: 0, wood: 0, sheep: 0, wheat: 0, ore: 0 },
@@ -597,6 +618,7 @@ export class ModalManager {
       if (!this.peeking) this.renderGoldPick(roomState);
       return;
     }
+    this._resetModalClasses();
     this.box.classList.add("gold-pick-modal");
     this.currentModal = {
       type: "gold_pick",
@@ -680,7 +702,7 @@ export class ModalManager {
 
   // ==================== 3. DEVELOPMENT CARDS MODAL ====================
   openDevCards(roomState) {
-    this.box.classList.remove("gold-pick-modal");
+    this._resetModalClasses();
     this.currentModal = { type: "dev", yopPicks: [], monoRes: null };
     this.peeking = false;
     this.resumeBtn.classList.add("hidden");
@@ -834,7 +856,7 @@ export class ModalManager {
     if (this.currentModal && this.currentModal.type === "steal" && this.currentModal.sig === sig) {
       return;
     }
-    this.box.classList.remove("gold-pick-modal");
+    this._resetModalClasses();
     this.currentModal = { type: "steal", sig };
     this.peeking = false;
     this.resumeBtn.classList.add("hidden");
@@ -868,7 +890,7 @@ export class ModalManager {
   openFinalScores(roomState) {
     const scores = roomState.game.final_scores;
     if (!scores) return;
-    this.box.classList.remove("gold-pick-modal");
+    this._resetModalClasses();
     this.currentModal = { type: "final" };
     this.peeking = false;
     this.resumeBtn.classList.add("hidden");
@@ -941,14 +963,18 @@ export class ModalManager {
   openWonders(roomState) {
     const g = roomState.game;
     if (!g || g.config?.mode !== "seafarers_wonders") return;
-    this.open("wonders");
+    this._resetModalClasses();
+    this.currentModal = { type: "wonders" };
+    this.peeking = false;
+    this.resumeBtn.classList.add("hidden");
+    this.backdrop.classList.remove("hidden");
     const wonders = Object.values(g.wonders || {});
     const buildable = new Set(g.legal_actions?.buildable_wonders || []);
     const playerById = Object.fromEntries((g.players || []).map((p) => [p.player_id, p]));
     const me = playerById[roomState.viewer_id];
     const costHtml = (cost) =>
       Object.entries(cost || {})
-        .map(([r, n]) => `${RES_META[r]?.icon || ""}${RES_META[r]?.name || r}×${n}`)
+        .map(([r, n]) => `<span class="wonder-cost-chip">${RESOURCE_META[r]?.svg || ""}${esc(RESOURCE_META[r]?.label || r)}×${n}</span>`)
         .join(" ");
 
     const cardsHtml = wonders.map((w) => {
@@ -977,8 +1003,8 @@ export class ModalManager {
     }).join("");
 
     this.box.innerHTML = `
-      <div class="modal-head">
-        <h3>🏛 卡坦岛的奇观</h3>
+      <div class="modal-header">
+        <h3 class="modal-title">🏛 卡坦岛的奇观</h3>
         <button id="wonders-close" class="btn btn-ghost btn-sm">✕</button>
       </div>
       <div class="muted-tip" style="margin-bottom:8px;">
@@ -997,5 +1023,97 @@ export class ModalManager {
         else btn.disabled = false;
       };
     });
+  }
+
+  // ==================== 8. SCENARIO GUIDE / OPENING BRIEFING ====================
+  openScenarioGuide(roomState, guideInfo, opts = {}) {
+    if (!guideInfo) return;
+    const isAutoBriefing = Boolean(opts.isAutoBriefing);
+    const isDismissed = Boolean(opts.isDismissed);
+    const onToggleDismiss = typeof opts.onToggleDismiss === "function" ? opts.onToggleDismiss : null;
+    const expTheme = guideInfo.expansion === "seafarers" ? "seafarers" : "base";
+    const specials = Array.isArray(guideInfo.specials) ? guideInfo.specials : [];
+    const controls = Array.isArray(guideInfo.controls) ? guideInfo.controls : [];
+    const setupTip = guideInfo.setupTip || "";
+    const inSetup = Boolean(
+      roomState?.game?.phase && String(roomState.game.phase).startsWith("SETUP_")
+    );
+
+    this._resetModalClasses();
+    this.currentModal = { type: "scenario_guide", isAutoBriefing };
+    this.peeking = false;
+    this.resumeBtn.classList.add("hidden");
+    this.backdrop.classList.add("is-sheet-backdrop");
+    this.box.classList.add("scenario-guide-modal");
+    this.box.dataset.expansionTheme = expTheme;
+    this.backdrop.classList.remove("hidden");
+
+    const specialsHtml = specials.length
+      ? `<div class="guide-section">
+          <div class="guide-section-title">⚙ 本局特有规则</div>
+          <ul class="guide-bullets">${specials.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+        </div>`
+      : "";
+
+    const controlsHtml = controls.length
+      ? `<div class="guide-section">
+          <div class="guide-section-title">🕹 基础操作指引</div>
+          <ol class="guide-steps">${controls.map((step, idx) => `<li><span class="guide-step-num">${idx + 1}</span><span>${esc(step)}</span></li>`).join("")}</ol>
+        </div>`
+      : "";
+
+    const setupTipHtml = inSetup && setupTip
+      ? `<div class="guide-setup-tip"><span class="guide-tip-tag">开局建议</span><span>${esc(setupTip)}</span></div>`
+      : "";
+
+    const prefLabel = isAutoBriefing ? "本剧本以后不再自动弹出" : "本剧本开局不再自动弹出";
+    const ctaLabel = isAutoBriefing ? "⚓ 知道了，开始游戏" : "关闭提示";
+
+    this.box.innerHTML = `
+      <div class="sheet-grabber" aria-hidden="true"><span></span></div>
+      <div class="guide-modal-top">
+        <div class="guide-hero-thumb">
+          <img src="${esc(guideInfo.img)}" alt="${esc(guideInfo.title)}" width="156" height="104" decoding="async" />
+        </div>
+        <div class="guide-hero-meta">
+          <div class="guide-kicker-row">
+            <span class="guide-badge">${esc(guideInfo.badge || "")}</span>
+            ${guideInfo.stars ? `<span class="guide-stars">${esc(guideInfo.stars)}</span>` : ""}
+          </div>
+          <h3 class="guide-modal-title">${esc(guideInfo.title || "玩法指南")}</h3>
+          <p class="guide-modal-desc">${esc(guideInfo.desc || "")}</p>
+        </div>
+        <button id="guide-close-x" type="button" class="close-x guide-close-x" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="guide-modal-scroll">
+        <div class="guide-win-callout">
+          <span class="guide-win-ico" aria-hidden="true">🏆</span>
+          <div>
+            <div class="guide-win-label">获胜目标</div>
+            <div class="guide-win-val">${esc(guideInfo.winText || guideInfo.win || "")}</div>
+          </div>
+        </div>
+        ${setupTipHtml}
+        ${specialsHtml}
+        ${controlsHtml}
+      </div>
+
+      <div class="guide-modal-footer">
+        <label class="guide-dismiss-opt">
+          <input id="guide-dismiss-chk" type="checkbox" ${isDismissed ? "checked" : ""} />
+          <span>${prefLabel}</span>
+        </label>
+        <button id="guide-confirm-btn" type="button" class="btn ${expTheme === "seafarers" ? "btn-teal" : "btn-gold"} guide-cta-btn">${ctaLabel}</button>
+      </div>
+    `;
+
+    const chk = this.box.querySelector("#guide-dismiss-chk");
+    if (chk && onToggleDismiss) {
+      chk.onchange = () => onToggleDismiss(Boolean(chk.checked));
+    }
+    const closeNow = () => this.close();
+    this.box.querySelector("#guide-close-x").onclick = closeNow;
+    this.box.querySelector("#guide-confirm-btn").onclick = closeNow;
   }
 }

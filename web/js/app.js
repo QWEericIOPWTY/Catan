@@ -66,6 +66,10 @@ const appState = {
   lastActivePlayerId: null,
   seenIncomingOfferIds: new Set(),
   turnTimer: null,    // { totalSec, remAtSync, syncedAtMs }
+  waitGuideRoomCode: null,
+  waitGuideExpanded: true,
+  desktopGoalExpanded: false,
+  briefingShownKey: null,
 };
 
 let toastTimer = null;
@@ -222,6 +226,10 @@ function returnToLobby() {
   appState.gameSeq = 0;
   appState.lastActivePlayerId = null;
   appState.seenIncomingOfferIds.clear();
+  appState.waitGuideRoomCode = null;
+  appState.waitGuideExpanded = true;
+  appState.desktopGoalExpanded = false;
+  appState.briefingShownKey = null;
   updateChatBadges();
   showScreen("lobby");
   refreshOpenRooms();
@@ -920,6 +928,8 @@ function onRoomState(snap) {
     appState.finalShown = false;
     appState.lastActivePlayerId = null;
     appState.seenIncomingOfferIds.clear();
+    appState.briefingShownKey = null;
+    appState.desktopGoalExpanded = false;
   }
   if (snap.game_seq) appState.gameSeq = snap.game_seq;
 
@@ -955,7 +965,7 @@ const COLOR_LABELS = { red: "红", blue: "蓝", green: "绿", purple: "紫" };
 const MODE_SHOWCASE = {
   standard: {
     expansion: "base",
-    img: "/assets/opt/hero-base.webp?v=20261230b",
+    img: "/assets/opt/hero-base.webp?v=20261230c",
     badge: "基础版 · 经典",
     stars: "推荐 ★★★",
     title: "经典标准局 · 拓荒卡坦",
@@ -964,10 +974,22 @@ const MODE_SHOWCASE = {
     map: "19 格经典陆地岛屿 · 9 座港口",
     rules: "最长道路 +2 分 · 最大军队 +2 分",
     pills: ["3–4 人", "10 胜利分", "6/8 不相邻"],
+    guide: {
+      setupTip: "优先抢占红字 6/8 与多元资源交汇点",
+      specials: [
+        "连续修满 5 段道路可夺取「最长道路」额外 +2 分（可被超越夺走）。",
+        "累计打出 3 张骑士卡可夺取「最大军队」额外 +2 分（可被超越夺走）。",
+      ],
+      controls: [
+        "点击左侧骰子或底栏「掷骰子」产出资源，掷出 7 时超限玩家弃半并移动强盗。",
+        "点击底栏道路 / 村庄 / 城市后，在棋盘高亮处点选并确认落子。",
+        "点「交易」与好友互换或走港口 2:1 / 3:1 换牌，最后点「结束回合」。",
+      ],
+    },
   },
   "1v1_fast": {
     expansion: "base",
-    img: "/assets/opt/hero-base.webp?v=20261230b",
+    img: "/assets/opt/hero-base.webp?v=20261230c",
     badge: "基础版 · 双人",
     stars: "节奏 ★★☆",
     title: "1v1 极速对决 · 双人争锋",
@@ -976,10 +998,22 @@ const MODE_SHOWCASE = {
     map: "19 格经典陆地岛屿 · 9 座港口",
     rules: "默认平衡骰 · 友善强盗 · 9 张弃牌线",
     pills: ["2 人对决", "15 胜利分", "默认平衡骰"],
+    guide: {
+      setupTip: "1v1 节奏快，优先兼顾木砖扩张与麦矿升城",
+      specials: [
+        "默认启用平衡骰子池与友善强盗（低于 3 分免劫），掷 7 弃牌上限放宽至 9 张。",
+        "最长道路与最大军队仍各计 +2 分，善用高产点与港口快速冲刺目标分。",
+      ],
+      controls: [
+        "开局轮流放置 2 座初始村庄与道路，第 2 座村庄立即领取相邻初始资源。",
+        "主阶段自由建路、建村、升城与买发展卡，合理抢占 2:1 专港提速。",
+        "强盗压制对方高产红字格可迅速拉开经济差。",
+      ],
+    },
   },
   seafarers_shores: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-seafarers.webp?v=20261230b",
+    img: "/assets/opt/hero-seafarers.webp?v=20261230c",
     badge: "航海家扩展 · 剧本 01",
     stars: "复杂度 ★☆☆",
     title: "剧本 01 · 新海岸",
@@ -988,10 +1022,22 @@ const MODE_SHOWCASE = {
     map: "主大陆 + 多座外海孤岛与金河",
     rules: "首次登陆外岛 +2 分 · 海盗阻断航线",
     pills: ["2–4 人", "14 胜利分", "船只 + 金河 + 海盗"],
+    guide: {
+      setupTip: "至少留 1 座初始村靠海，方便首轮直接放船出海",
+      specials: [
+        "首次在每座外海孤岛建村可获 +2 永久公开分；金河产出时可从银行自选任意资源。",
+        "掷 7 或打骑士可任选移动陆地强盗（红框）或海洋海盗船（蓝框，阻断造船并劫船）。",
+      ],
+      controls: [
+        "在沿海村庄旁点击底栏「造船」（1木+1羊），沿海洋高亮虚线铺设航线。",
+        "点击「移船」可迁移未闭合航线末端的自由船只（每回合 1 次，当回合新造不可移）。",
+        "开局放线遇海岸边时，可在确认栏自由切换「放道路 | 放船只」。",
+      ],
+    },
   },
   seafarers_four_islands: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-four-islands.webp?v=20261230b",
+    img: "/assets/opt/hero-sf-four-islands.webp?v=20261230c",
     badge: "航海家扩展 · 剧本 02",
     stars: "复杂度 ★☆☆",
     title: "剧本 02 · 四岛群岛",
@@ -1000,10 +1046,22 @@ const MODE_SHOWCASE = {
     map: "42 格四岛群岛（6+5+5+6）· 9 港口",
     rules: "四岛自由开局 · 登陆非起始岛各 +2 分",
     pills: ["2–4 人", "13 胜利分", "四岛自由开局 +2分"],
+    guide: {
+      setupTip: "初始两村所在岛不给开拓分，提前规划跨海跳岛路线",
+      specials: [
+        "开局可在全部 4 座岛屿任意落子；但只有登陆「非起始岛」首次建村才奖 +2 公开分。",
+        "若初始两村都落在同一座岛上，其余 3 座岛都能拿 +2 开拓分（最高可拿 +6 分）。",
+      ],
+      controls: [
+        "地图上标有「+2 VP」徽章的岛屿即为你尚未领奖的目标外岛。",
+        "沿海建村后使用「造船」搭桥跨海，抵达目标岛岸边即可建村领奖。",
+        "两端均连接己方定居点的航线会闭合锁定，未闭合末端船只可用「移船」转向。",
+      ],
+    },
   },
   seafarers_fog: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-fog.webp?v=20261230b",
+    img: "/assets/opt/hero-sf-fog.webp?v=20261230c",
     badge: "航海家扩展 · 剧本 03",
     stars: "复杂度 ★★☆",
     title: "剧本 03 · 迷雾岛",
@@ -1012,10 +1070,22 @@ const MODE_SHOWCASE = {
     map: "42 格动态迷雾海域 · 每局随机生成",
     rules: "触雾即时翻牌 · 发现陆地/金河奖资源",
     pills: ["2–4 人", "12 胜利分", "动态翻雾 + 发现奖"],
+    guide: {
+      setupTip: "靠向中央迷雾边缘落子，尽早翻牌白拿资源与金河",
+      specials: [
+        "道路或船只每触及带「？」的迷雾格即刻现场翻开地形与数字片，永不重局。",
+        "翻出资源陆地立即白拿 1 张对应资源，翻出金河立即弹出自选 1 张银行资源。",
+      ],
+      controls: [
+        "从两侧已知岛屿向中央迷雾区铺路或造船，触发自动翻雾探索。",
+        "触发金河弹窗时，可先点「查看棋盘」再勾选最紧缺的银行资源。",
+        "若翻出整片海洋，可利用「移船」灵活调整航线方向。",
+      ],
+    },
   },
   seafarers_desert: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-desert.webp?v=20261230b",
+    img: "/assets/opt/hero-sf-desert.webp?v=20261230c",
     badge: "航海家扩展 · 剧本 04",
     stars: "复杂度 ★★☆",
     title: "剧本 04 · 穿越沙漠",
@@ -1024,10 +1094,22 @@ const MODE_SHOWCASE = {
     map: "42 格沙漠隔断大陆 + 西北外带 + 2 外岛",
     rules: "越过沙漠或跨海登陆外岛各获 +2 分",
     pills: ["2–4 人", "12 胜利分", "沙漠隔离 + 海陆拓荒"],
+    guide: {
+      setupTip: "开局仅限主大陆落子，可提前贴近沙漠或海岸布局",
+      specials: [
+        "开局严禁直接落在西北金河外带或外海孤岛，必须从主大陆向外开拓。",
+        "首次在西北外带或 2 座外海孤岛建村（无论修陆路穿沙漠还是造船绕海）各奖 +2 分。",
+      ],
+      controls: [
+        "木砖充裕时可沿沙漠带修陆路直插西北金河区，省去造船羊毛消耗。",
+        "木羊充裕时从海岸造船绕过沙漠直奔外岛，同时留意海盗船拦截。",
+        "棋盘带「+2 VP」徽章的区域均为你的有效拓荒得分目标。",
+      ],
+    },
   },
   seafarers_tribe: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-tribe.webp?v=20261230b",
+    img: "/assets/opt/hero-sf-tribe.webp?v=20261230c",
     badge: "航海家扩展 · 剧本 05",
     stars: "复杂度 ★★☆",
     title: "剧本 05 · 遗忘的部族",
@@ -1036,22 +1118,46 @@ const MODE_SHOWCASE = {
     map: "48 格海图 · 15 格无港主岛 + 6 座部族小岛",
     rules: "18 处部族馈赠 · 夺取港口安置主岛海岸",
     pills: ["2–4 人", "13 胜利分", "部族馈赠 + 搬运港口"],
+    guide: {
+      setupTip: "主岛无初始港口，优先在海岸高产点建村速造船出海",
+      specials: [
+        "中央主岛开局 0 港口，外海 6 座部族小岛不可建村，仅能通过造船/移船领取海岸馈赠。",
+        "18 处馈赠包含 +1 公开分、免费发展卡与 6 座可搬运港口（拾取后立即可安放至主岛）。",
+      ],
+      controls: [
+        "沿海建村后点「造船」触碰地图上发光的部族馈赠徽章即可直接领取。",
+        "拿到港口馈赠后进入放港阶段，点击主岛绿光高亮的己方建筑海岸边即可落港。",
+        "善用「移船」调整末端船只，用更少船只串联多处馈赠。",
+      ],
+    },
   },
   seafarers_cloth: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-cloth.webp?v=20261230b",
+    img: "/assets/opt/hero-sf-cloth.webp?v=20261230c",
     badge: "航海家扩展 · 剧本 06",
     stars: "复杂度 ★★☆",
     title: "剧本 06 · 卡坦岛的布匹",
     desc: "从东西双主岛扬帆直航中央 8 座原住民村落收集布匹，每 2 匹布折算 +1 胜利分，村落布匹耗尽即刻结算胜负。",
-    win: "率先达 14 分，或 4 座村落耗尽按分决胜",
+    win: "率先达 14 分，或有布村落 ≤ 3 座时按分决胜",
     map: "48 格东西双主岛 + 4 座中央土著小岛",
     rules: "无最长商路 · 连通/掷骰产布 · 海盗可抢布",
     pills: ["2–4 人", "14 胜利分", "布匹贸易 · 无最长路线"],
+    guide: {
+      setupTip: "面向中央海峡沿海落子，抢先连上高频数字土著村落",
+      specials: [
+        "本剧本关闭最长路线奖；玩家每收集 2 匹布自动折算 +1 公开分，海盗船可随机劫布。",
+        "中央 8 座原住民村落各备 5 匹布，全图剩余有布村落 ≤ 3 座时立即提前终局按高分决胜。",
+      ],
+      controls: [
+        "从东西主岛沿海造船直连中央土著村落（带数字与 ×N 标记），首次连通立得 1 匹布。",
+        "掷骰命中村落数字时，所有已连线玩家各获 1 匹布；多连高频数字（5/6/8/9）收益极高。",
+        "随时观察玩家栏 🧶 布匹数与各村余量，防止枯竭终局被对手反超。",
+      ],
+    },
   },
   seafarers_pirates: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-pirates.webp?v=20261230b",
+    img: "/assets/opt/hero-sf-pirates.webp?v=20261230c",
     badge: "航海家扩展 · 剧本 07",
     stars: "复杂度 ★★★",
     title: "剧本 07 · 海盗群岛",
@@ -1060,10 +1166,22 @@ const MODE_SHOWCASE = {
     map: "48 格环道海图 · 14 格东主岛 + 4 格西海盗岛",
     rules: "无最长路线/最大军队/陆地强盗 · 战舰攻城",
     pills: ["2–4 人", "10 分+攻破要塞", "战舰升级 · 环道海盗"],
+    guide: {
+      setupTip: "优先在东主岛西岸沿海落子，缩短直奔己方海盗要塞的航程",
+      specials: [
+        "取消最长路线、最大军队与陆地强盗；每次掷骰前海盗舰队沿 10 格环道按小骰点前进劫掠。",
+        "攻破己方颜色的 3 层海盗要塞前航线不可分叉；必须攻破要塞且总分 ≥ 目标分才能获胜。",
+      ],
+      controls: [
+        "买发展卡并打出「骑士」，会将最靠起点的普通船永久升级为红金徽标「战舰」（抵御劫掠+加攻）。",
+        "沿单一航线造船直抵西侧与你同色的海盗要塞（🛡×3）。",
+        "航线触及要塞后，每回合可点击底栏「⚔ 攻打海盗要塞」掷骰拼战舰数，归零即攻占为村庄。",
+      ],
+    },
   },
   seafarers_wonders: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-wonders.webp?v=20261230b",
+    img: "/assets/opt/hero-sf-wonders.webp?v=20261230c",
     badge: "航海家扩展 · 剧本 08",
     stars: "复杂度 ★★★",
     title: "剧本 08 · 卡坦岛的奇观",
@@ -1072,8 +1190,190 @@ const MODE_SHOWCASE = {
     map: "48 格奇观大陆（含荒地/海峡）+ 2 座外岛",
     rules: "5 大唯一奇观 · 外岛首建 +1 分 · 认领不撤销",
     pills: ["2–4 人", "4级奇观/10分领先", "5大唯一奇观 · 外岛+1分"],
+    guide: {
+      setupTip: "先瞄准 1 座奇观前置（海峡/荒地/港口/双城）选点布局",
+      specials: [
+        "5 座奇观全局唯一、先到先得；一旦认领即便后续条件变化也不剥夺，但每人限领 1 座。",
+        "首次登陆外海孤岛仅奖 +1 公开分；建成 Lv.4 奇观即刻获胜，或达目标分且奇观等级严格领先。",
+      ],
+      controls: [
+        "随时点击底栏「🏛 奇观进度」查看 5 大奇观前置条件、每级资源造价与全员进度。",
+        "满足任一未认领奇观的前置且资源足够时，在奇观弹窗内一键「认领并建造 Lv.1」。",
+        "后续凑齐同款造价即可在奇观弹窗内逐级升至 Lv.4，留意对手奇观等级以防被抢先封顶。",
+      ],
+    },
   },
 };
+
+const GUIDE_DISMISSED_KEY = "catan_guide_dismissed_v1";
+
+function loadDismissedGuides() {
+  try {
+    const raw = localStorage.getItem(GUIDE_DISMISSED_KEY);
+    if (!raw) return {};
+    const obj = JSON.parse(raw);
+    return obj && typeof obj === "object" ? obj : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function isScenarioGuideDismissed(mode) {
+  const m = mode || "standard";
+  return Boolean(loadDismissedGuides()[m]);
+}
+
+function setScenarioGuideDismissed(mode, dismissed) {
+  const m = mode || "standard";
+  try {
+    const map = loadDismissedGuides();
+    if (dismissed) map[m] = true;
+    else delete map[m];
+    localStorage.setItem(GUIDE_DISMISSED_KEY, JSON.stringify(map));
+  } catch (_) {}
+}
+
+function formatScenarioWinGoal(mode, victoryPoints) {
+  const vp = Number(victoryPoints) || 10;
+  if (mode === "seafarers_pirates") {
+    return `攻破专属海盗要塞，且总分 ≥ ${vp} 分`;
+  }
+  if (mode === "seafarers_wonders") {
+    return `建成 4 级奇观，或达 ${vp} 分且奇观等级严格领先`;
+  }
+  if (mode === "seafarers_cloth") {
+    return `率先达 ${vp} 分，或有布村落 ≤ 3 座时按分决胜`;
+  }
+  return `率先达到 ${vp} 胜利分`;
+}
+
+function buildScenarioGuideData(config) {
+  const mode = config?.mode || "standard";
+  const info = MODE_SHOWCASE[mode] || MODE_SHOWCASE.standard;
+  const vp = config?.victory_points;
+  const winText = vp ? formatScenarioWinGoal(mode, vp) : info.win;
+  const guide = info.guide || {};
+  return {
+    mode,
+    expansion: info.expansion || (String(mode).startsWith("seafarers_") ? "seafarers" : "base"),
+    img: info.img,
+    badge: info.badge,
+    stars: info.stars || "",
+    title: info.title,
+    desc: info.desc,
+    winText,
+    setupTip: guide.setupTip || "",
+    specials: guide.specials || [],
+    controls: guide.controls || [],
+  };
+}
+
+function applyWaitGuideExpandedUI() {
+  const wrap = $("wait-scenario-guide");
+  const btn = $("btn-wait-guide-toggle");
+  const lbl = $("wait-guide-toggle-lbl");
+  if (!wrap || !btn) return;
+  const expanded = Boolean(appState.waitGuideExpanded);
+  wrap.classList.toggle("is-collapsed", !expanded);
+  btn.setAttribute("aria-expanded", String(expanded));
+  if (lbl) lbl.textContent = expanded ? "收起" : "展开玩法";
+}
+
+function renderWaitingScenarioGuide(snap, isHost) {
+  const wrap = $("wait-scenario-guide");
+  if (!wrap || !snap?.config) return;
+  const data = buildScenarioGuideData(snap.config);
+  wrap.dataset.expansionTheme = data.expansion;
+
+  if (appState.waitGuideRoomCode !== snap.room_code) {
+    appState.waitGuideRoomCode = snap.room_code;
+    const isMobile = window.innerWidth <= 820;
+    appState.waitGuideExpanded = isMobile ? !isHost : true;
+  }
+
+  const kicker = $("wait-guide-kicker");
+  const winShort = $("wait-guide-win-short");
+  const body = $("wait-guide-body");
+  if (kicker) kicker.textContent = `📜 ${data.title}`;
+  if (winShort) winShort.textContent = `🏆 ${data.winText}`;
+
+  if (body) {
+    const specialsHtml = data.specials
+      .map((s) => `<li>${esc(s)}</li>`)
+      .join("");
+    const controlsHtml = data.controls
+      .map((c, idx) => `<li><span class="guide-step-num">${idx + 1}</span><span>${esc(c)}</span></li>`)
+      .join("");
+    body.innerHTML = `
+      <div class="wait-guide-goal-row">
+        <span class="wait-guide-goal-lbl">🏆 获胜目标</span>
+        <span class="wait-guide-goal-val">${esc(data.winText)}</span>
+      </div>
+      <div class="wait-guide-cols">
+        <div class="wait-guide-col">
+          <div class="wait-guide-sub">⚙ 本局特有规则</div>
+          <ul class="guide-bullets">${specialsHtml}</ul>
+        </div>
+        <div class="wait-guide-col">
+          <div class="wait-guide-sub">🕹 基础操作指引</div>
+          <ol class="guide-steps">${controlsHtml}</ol>
+        </div>
+      </div>
+    `;
+  }
+  applyWaitGuideExpandedUI();
+}
+
+function applyDesktopGoalExpandedUI() {
+  const card = $("desktop-goal-card");
+  const btn = $("btn-desktop-goal-toggle");
+  if (!card || !btn) return;
+  const expanded = Boolean(appState.desktopGoalExpanded);
+  card.classList.toggle("is-collapsed", !expanded);
+  btn.setAttribute("aria-expanded", String(expanded));
+}
+
+function renderDesktopGoalCard(g) {
+  const card = $("desktop-goal-card");
+  if (!card || !g?.config) return;
+  const data = buildScenarioGuideData(g.config);
+  card.dataset.expansionTheme = data.expansion;
+  const sumEl = $("desktop-goal-summary");
+  if (sumEl) sumEl.textContent = `目标：${data.winText}`;
+  const body = $("desktop-goal-body");
+  if (body) {
+    const specialsHtml = data.specials.map((s) => `<li>${esc(s)}</li>`).join("");
+    const controlsHtml = data.controls
+      .map((c, idx) => `<li><span class="guide-step-num sm">${idx + 1}</span><span>${esc(c)}</span></li>`)
+      .join("");
+    body.innerHTML = `
+      <div class="dgoal-scenario-name">${esc(data.title)}</div>
+      <div class="dgoal-sec-title">⚙ 特有规则</div>
+      <ul class="dgoal-bullets">${specialsHtml}</ul>
+      <div class="dgoal-sec-title">🕹 基础操作</div>
+      <ol class="dgoal-steps">${controlsHtml}</ol>
+      <button type="button" class="dgoal-more-btn" id="btn-dgoal-open-full">查看完整剧本简报 ›</button>
+    `;
+    const moreBtn = body.querySelector("#btn-dgoal-open-full");
+    if (moreBtn) moreBtn.onclick = () => openCurrentScenarioGuide(false);
+  }
+  applyDesktopGoalExpandedUI();
+}
+
+function openCurrentScenarioGuide(isAutoBriefing = false) {
+  const snap = appState.room;
+  const config = snap?.game?.config || snap?.config;
+  if (!config) return;
+  const data = buildScenarioGuideData(config);
+  modals.openScenarioGuide(snap, data, {
+    isAutoBriefing,
+    isDismissed: isScenarioGuideDismissed(data.mode),
+    onToggleDismiss: (checked) => {
+      setScenarioGuideDismissed(data.mode, checked);
+      if (checked) showToast("已记住：本剧本开局不再自动弹出");
+    },
+  });
+}
 
 const lastModeByExpansion = {
   base: "standard",
@@ -1189,6 +1489,7 @@ function renderWaitingRoom(snap) {
   $("wait-seat-count").textContent = snap.seats.length;
   $("wait-max-players").textContent = snap.max_players;
   const isHost = !snap.is_spectator && snap.viewer_id === snap.host_player_id;
+  renderWaitingScenarioGuide(snap, isHost);
 
   const seatCards = snap.seats.map((s) => {
     const pColor = PLAYER_COLORS[s.color] || "#888";
@@ -1354,7 +1655,12 @@ function phaseStatusText(snap) {
   const isMe = g.current_player_id === snap.viewer_id;
   const isSea = Boolean(g.config?.is_seafarers);
   const map = {
-    SETUP_ROUND_1_SETTLEMENT: isMe ? "开局第 1 轮：请选择你的第 1 座村庄" : `等待 ${name} 放置第 1 座村庄…`,
+    SETUP_ROUND_1_SETTLEMENT: isMe
+      ? (() => {
+          const tip = MODE_SHOWCASE[g.config?.mode]?.guide?.setupTip;
+          return tip ? `开局第 1 轮：选择第 1 座村庄 · ${tip}` : "开局第 1 轮：请选择你的第 1 座村庄";
+        })()
+      : `等待 ${name} 放置第 1 座村庄…`,
     SETUP_ROUND_1_ROAD:       isMe ? (isSea ? "开局第 1 轮：请连接第 1 条道路或船只" : "开局第 1 轮：请连接第 1 条道路") : `等待 ${name} 放置初始路线…`,
     SETUP_ROUND_2_SETTLEMENT: isMe ? "开局第 2 轮：请选择第 2 座村庄（领初始资源）" : `等待 ${name} 放置第 2 座村庄…`,
     SETUP_ROUND_2_ROAD:       isMe ? (isSea ? "开局第 2 轮：请连接第 2 条道路或船只" : "开局第 2 轮：请连接第 2 条道路") : `等待 ${name} 放置初始路线…`,
@@ -1578,6 +1884,8 @@ function renderGame() {
       </div>
     `;
   }
+
+  renderDesktopGoalCard(g);
 
   $("desktop-players-list").querySelectorAll("[data-auto-pid]").forEach((btn) => {
     btn.onclick = () => api.setAutopilot(
@@ -1888,6 +2196,22 @@ function renderGame() {
     modals.close();
   } else if (modals.isOpen("steal") && (g.phase !== "ROBBER_STEAL" || !la.is_active)) {
     modals.close();
+  } else {
+    const briefingKey = `${snap.room_code}:${appState.gameSeq || 1}`;
+    const isOpeningPhase =
+      String(g.phase || "").startsWith("SETUP_") ||
+      (g.phase === "PRE_ROLL" && (g.turn_number || 0) <= 1);
+    if (
+      appState.briefingShownKey !== briefingKey &&
+      !snap.is_spectator &&
+      !modals.isOpen() &&
+      isOpeningPhase
+    ) {
+      appState.briefingShownKey = briefingKey;
+      if (!isScenarioGuideDismissed(g.config?.mode)) {
+        openCurrentScenarioGuide(true);
+      }
+    }
   }
 }
 
@@ -2395,6 +2719,24 @@ function toggleSideTab(tab) {
   else syncSideToolButtons();
 }
 
+if ($("btn-wait-guide-toggle")) {
+  $("btn-wait-guide-toggle").onclick = () => {
+    appState.waitGuideExpanded = !appState.waitGuideExpanded;
+    applyWaitGuideExpandedUI();
+  };
+}
+if ($("btn-desktop-goal-toggle")) {
+  $("btn-desktop-goal-toggle").onclick = () => {
+    appState.desktopGoalExpanded = !appState.desktopGoalExpanded;
+    applyDesktopGoalExpandedUI();
+  };
+}
+if ($("btn-toggle-guide")) {
+  $("btn-toggle-guide").onclick = () => {
+    if (modals.isOpen("scenario_guide")) modals.close();
+    else openCurrentScenarioGuide(false);
+  };
+}
 $("btn-toggle-log").onclick = () => toggleSideTab("log");
 if ($("btn-toggle-stats")) $("btn-toggle-stats").onclick = () => toggleSideTab("stats");
 $("btn-toggle-chat").onclick = () => toggleSideTab("chat");

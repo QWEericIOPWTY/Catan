@@ -3543,3 +3543,485 @@ html, body {
   .scenario-item-name { font-size: 0.8rem; }
   .scenario-item-meta { font-size: 0.7rem; }
 }
+/* ==================== SCENARIO GUIDE & OPENING BRIEFING (DESKTOP + MOBILE) ==================== */
+.waiting-card { max-width: 640px; }
+.waiting-hero img { object-position: center 42%; }
+
+.wait-scenario-guide {
+  margin-bottom: 14px;
+  border-radius: 11px;
+  background: #fbf4e4;
+  border: 1.5px solid rgba(154, 114, 62, 0.34);
+  border-left: 4px solid #9e2a2b;
+  overflow: hidden;
+  box-shadow: 0 2px 6px rgba(45, 30, 18, 0.08);
+}
+.wait-scenario-guide[data-expansion-theme="seafarers"] {
+  border-left-color: #0284c7;
+  background: #f5fafe;
+  border-color: rgba(2, 132, 199, 0.28);
+}
+
+.wait-guide-toggle {
+  width: 100%;
+  min-height: 46px;
+  padding: 9px 12px;
+  background: transparent;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+  color: #2d1e12;
+}
+.wait-guide-toggle:hover { background: rgba(180, 140, 82, 0.09); }
+.wait-guide-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.wait-guide-kicker {
+  font-size: 13.5px;
+  font-weight: 900;
+  color: #3f1d0b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wait-scenario-guide[data-expansion-theme="seafarers"] .wait-guide-kicker { color: #0c4a6e; }
+.wait-guide-win-short {
+  display: none;
+  font-size: 12px;
+  font-weight: 700;
+  color: #6b4e30;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wait-scenario-guide.is-collapsed .wait-guide-win-short { display: block; }
+.wait-guide-chevron-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #7c5222;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(212, 177, 114, 0.22);
+}
+.wait-scenario-guide[data-expansion-theme="seafarers"] .wait-guide-chevron-wrap {
+  color: #0369a1;
+  background: rgba(56, 189, 248, 0.16);
+}
+.wait-guide-chevron {
+  display: inline-block;
+  transition: transform 0.16s ease;
+}
+.wait-scenario-guide.is-collapsed .wait-guide-chevron { transform: rotate(-90deg); }
+.wait-scenario-guide.is-collapsed .wait-guide-body { display: none; }
+
+.wait-guide-body {
+  padding: 0 12px 12px;
+  border-top: 1px dashed rgba(154, 114, 62, 0.28);
+}
+.wait-guide-goal-row {
+  margin: 10px 0 9px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: rgba(250, 204, 21, 0.16);
+  border: 1px solid rgba(202, 138, 4, 0.38);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wait-guide-goal-lbl { font-size: 12px; font-weight: 900; color: #78350f; flex-shrink: 0; }
+.wait-guide-goal-val { font-size: 13px; font-weight: 800; color: #2d1e12; line-height: 1.45; }
+
+.wait-guide-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.wait-guide-col {
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(154, 114, 62, 0.2);
+  border-radius: 8px;
+  padding: 9px 11px;
+}
+.wait-guide-sub, .guide-section-title {
+  font-size: 12px;
+  font-weight: 900;
+  color: #5c3a1a;
+  margin-bottom: 6px;
+}
+.wait-scenario-guide[data-expansion-theme="seafarers"] .wait-guide-sub,
+.scenario-guide-modal[data-expansion-theme="seafarers"] .guide-section-title {
+  color: #075985;
+}
+
+.guide-bullets, .guide-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.54;
+  color: #2d1e12;
+}
+.guide-bullets li {
+  position: relative;
+  padding-left: 12px;
+}
+.guide-bullets li::before {
+  content: "•";
+  position: absolute;
+  left: 2px;
+  top: 0;
+  color: #b45309;
+  font-weight: 900;
+}
+.guide-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+.guide-step-num {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: #9e2a2b;
+  color: #fff8e7;
+  font-size: 10.5px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.guide-step-num.sm { width: 15px; height: 15px; font-size: 10px; }
+[data-expansion-theme="seafarers"] .guide-step-num { background: #0284c7; }
+
+/* Desktop Left HUD Collapsible Goal Card */
+.desktop-goal-card {
+  border-radius: 11px;
+  padding: 0;
+  overflow: hidden;
+  border-left: 3.5px solid #9e2a2b;
+}
+.desktop-goal-card[data-expansion-theme="seafarers"] { border-left-color: #0284c7; }
+.desktop-goal-toggle {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  background: transparent;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--ink);
+  text-align: left;
+}
+.desktop-goal-toggle:hover { background: rgba(212, 166, 77, 0.14); }
+.desktop-goal-head-main {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.desktop-goal-ico { font-size: 13px; flex-shrink: 0; }
+.desktop-goal-summary {
+  font-size: 11.5px;
+  font-weight: 900;
+  color: #3f1d0b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.desktop-goal-chevron {
+  font-size: 12px;
+  color: #7c5222;
+  flex-shrink: 0;
+  transition: transform 0.16s ease;
+}
+.desktop-goal-card.is-collapsed .desktop-goal-chevron { transform: rotate(-90deg); }
+.desktop-goal-card.is-collapsed .desktop-goal-body { display: none; }
+.desktop-goal-body {
+  padding: 8px 10px 9px;
+  border-top: 1px dashed rgba(154, 114, 62, 0.3);
+  max-height: 224px;
+  overflow-y: auto;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #3a2614;
+}
+.dgoal-scenario-name { font-weight: 900; color: #3f1d0b; margin-bottom: 5px; }
+.dgoal-sec-title { font-size: 11px; font-weight: 900; color: #7c5222; margin: 6px 0 3px; }
+.dgoal-bullets, .dgoal-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dgoal-bullets li { padding-left: 10px; position: relative; }
+.dgoal-bullets li::before { content: "•"; position: absolute; left: 1px; color: #b45309; font-weight: 900; }
+.dgoal-steps li { display: flex; gap: 5px; align-items: flex-start; }
+.dgoal-more-btn {
+  margin-top: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(154, 114, 62, 0.4);
+  background: rgba(255, 252, 242, 0.85);
+  color: #1f6f78;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.dgoal-more-btn:hover { background: #ffffff; border-color: var(--gold); }
+
+/* Opening Briefing / Scenario Guide Modal (Desktop Centered Card -> Mobile Bottom Sheet) */
+.modal-box.scenario-guide-modal {
+  max-width: 530px;
+  padding: 16px 18px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+  border-top: 4px solid #9e2a2b;
+}
+.modal-box.scenario-guide-modal[data-expansion-theme="seafarers"] {
+  border-top-color: #0284c7;
+}
+.sheet-grabber { display: none; }
+.guide-modal-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  position: relative;
+  padding-right: 26px;
+}
+.guide-hero-thumb {
+  width: 156px;
+  aspect-ratio: 3 / 2;
+  flex-shrink: 0;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1.5px solid rgba(154, 114, 62, 0.35);
+  background: #1c2e3e;
+}
+.guide-hero-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.guide-hero-meta { min-width: 0; flex: 1; }
+.guide-kicker-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+.guide-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #fee2e2;
+  color: #991b1b;
+}
+.scenario-guide-modal[data-expansion-theme="seafarers"] .guide-badge {
+  background: #e0f2fe;
+  color: #075985;
+}
+.guide-stars { font-size: 11px; font-weight: 800; color: #92400e; }
+.guide-modal-title {
+  margin: 0 0 3px;
+  font-size: 17px;
+  font-weight: 900;
+  color: #2d1e12;
+  line-height: 1.25;
+}
+.guide-modal-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: #5c4530;
+}
+.guide-close-x {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+}
+
+.guide-modal-scroll {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 2px;
+  max-height: 52vh;
+}
+.guide-win-callout {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, rgba(254, 243, 199, 0.95), rgba(253, 230, 138, 0.55));
+  border: 1.5px solid #d97706;
+}
+.guide-win-ico { font-size: 20px; line-height: 1; flex-shrink: 0; }
+.guide-win-label { font-size: 11px; font-weight: 800; color: #92400e; }
+.guide-win-val { font-size: 13.5px; font-weight: 900; color: #3f1d0b; line-height: 1.4; }
+
+.guide-setup-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(14, 116, 144, 0.1);
+  border: 1px solid rgba(14, 116, 144, 0.28);
+  font-size: 12px;
+  line-height: 1.48;
+  color: #164e63;
+  font-weight: 700;
+}
+.guide-tip-tag {
+  background: #0e7490;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 900;
+  padding: 1px 6px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.guide-section {
+  background: rgba(255, 253, 247, 0.86);
+  border: 1px solid rgba(154, 114, 62, 0.25);
+  border-radius: 9px;
+  padding: 9px 11px;
+}
+
+.guide-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(154, 114, 62, 0.26);
+}
+.guide-dismiss-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #5c4530;
+  cursor: pointer;
+  user-select: none;
+}
+.guide-dismiss-opt input { width: 15px; height: 15px; accent-color: #0e7490; }
+.guide-cta-btn { min-height: 38px; padding: 0 18px; font-weight: 900; }
+
+/* Wonder cost inline chip polish */
+.wonder-cost-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 6px;
+  font-weight: 800;
+  color: #3f1d0b;
+}
+.wonder-cost-chip .ico-svg { width: 14px; height: 14px; vertical-align: -2px; }
+
+/* Mobile Bottom Sheet & Responsive Adaptation */
+@media (max-width: 820px) {
+  .waiting-hero { min-height: 92px; padding: 12px 14px; }
+  .waiting-body { padding: 12px 14px 16px; }
+  .wait-guide-cols { grid-template-columns: 1fr; gap: 7px; }
+  .wait-guide-toggle { padding: 8px 10px; }
+  .wait-guide-body { padding: 0 10px 10px; }
+
+  .modal-backdrop.is-sheet-backdrop {
+    align-items: flex-end;
+    justify-content: center;
+    padding: 0;
+    background: rgba(8, 18, 28, 0.56);
+  }
+  .modal-box.scenario-guide-modal {
+    width: 100%;
+    max-width: 100%;
+    max-height: 62dvh;
+    border-radius: 18px 18px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    padding: 8px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+    gap: 8px;
+  }
+  .sheet-grabber {
+    display: flex;
+    justify-content: center;
+    padding-bottom: 2px;
+  }
+  .sheet-grabber span {
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(120, 86, 48, 0.36);
+  }
+  .guide-hero-thumb { width: 96px; }
+  .guide-modal-title { font-size: 15px; }
+  .guide-modal-desc {
+    font-size: 11.5px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .guide-modal-scroll { max-height: none; flex: 1; min-height: 0; }
+  .guide-modal-footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding-top: 8px;
+  }
+  .guide-cta-btn { width: 100%; min-height: 44px; font-size: 14px; }
+}
+
+@media (max-width: 440px) {
+  .mini-tools { gap: 3px; }
+  .icon-btn { width: 29px; height: 29px; border-radius: 7px; }
+  .tool-svg { width: 15px; height: 15px; }
+  .die { width: 29px; height: 29px; }
+}
+
+@media (max-width: 820px), (hover: none) and (pointer: coarse) {
+  .wait-scenario-guide,
+  .desktop-goal-card,
+  .modal-backdrop.is-sheet-backdrop,
+  .modal-box.scenario-guide-modal {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}

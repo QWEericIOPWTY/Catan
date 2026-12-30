@@ -937,4 +937,65 @@ export class ModalManager {
       this.actions.returnToLobby();
     };
   }
+
+  openWonders(roomState) {
+    const g = roomState.game;
+    if (!g || g.config?.mode !== "seafarers_wonders") return;
+    this.open("wonders");
+    const wonders = Object.values(g.wonders || {});
+    const buildable = new Set(g.legal_actions?.buildable_wonders || []);
+    const playerById = Object.fromEntries((g.players || []).map((p) => [p.player_id, p]));
+    const me = playerById[roomState.viewer_id];
+    const costHtml = (cost) =>
+      Object.entries(cost || {})
+        .map(([r, n]) => `${RES_META[r]?.icon || ""}${RES_META[r]?.name || r}×${n}`)
+        .join(" ");
+
+    const cardsHtml = wonders.map((w) => {
+      const owner = w.owner_id ? playerById[w.owner_id] : null;
+      const isMine = w.owner_id && w.owner_id === roomState.viewer_id;
+      const canBuild = buildable.has(w.id);
+      const bars = [1, 2, 3, 4]
+        .map((lv) => `<span class="wonder-seg ${w.level >= lv ? "filled" : ""}"></span>`)
+        .join("");
+      const ownerTag = owner
+        ? `<span class="wonder-owner-badge" style="background:${PLAYER_COLORS[owner.color] || "#555"};">${esc(owner.name)} · Lv.${w.level}/4</span>`
+        : `<span class="wonder-owner-badge unclaimed">${w.prereq_met_for_viewer ? "前置已满足 · 可认领" : "未认领"}</span>`;
+      const btnText = isMine ? `升级至 Lv.${w.level + 1}` : "认领并建造 Lv.1";
+      return `
+        <div class="wonder-card ${isMine ? "is-mine" : ""} ${owner && !isMine ? "is-taken" : ""}">
+          <div class="wonder-card-head">
+            <div class="wonder-name">🏛 ${esc(w.name)}</div>
+            ${ownerTag}
+          </div>
+          <div class="wonder-prereq">前置条件：${esc(w.prereq || "")}</div>
+          <div class="wonder-cost">每级消耗：${costHtml(w.cost)}</div>
+          <div class="wonder-progress-bar" aria-label="奇观进度 ${w.level}/4">${bars}</div>
+          ${canBuild ? `<button class="btn btn-gold btn-sm btn-block" data-build-wonder="${esc(w.id)}">${btnText}</button>` : ""}
+        </div>
+      `;
+    }).join("");
+
+    this.box.innerHTML = `
+      <div class="modal-head">
+        <h3>🏛 卡坦岛的奇观</h3>
+        <button id="wonders-close" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div class="muted-tip" style="margin-bottom:8px;">
+        获胜条件：率先建成 <strong>4 级奇观</strong>，或达到 <strong>10 分且奇观等级严格领先</strong> 所有对手。
+        ${me?.wonder_id ? `你当前奇观：<strong>Lv.${me.wonder_level}/4</strong>` : "你尚未认领奇观"}
+      </div>
+      <div class="wonders-list">${cardsHtml}</div>
+    `;
+    this.box.querySelector("#wonders-close").onclick = () => this.close();
+    this.box.querySelectorAll("[data-build-wonder]").forEach((btn) => {
+      btn.onclick = async () => {
+        const wid = btn.getAttribute("data-build-wonder");
+        btn.disabled = true;
+        const ok = await this.actions.sendAction("build_wonder", { wonder_id: wid });
+        if (ok) this.close();
+        else btn.disabled = false;
+      };
+    });
+  }
 }

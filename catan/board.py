@@ -4,6 +4,8 @@ Supports:
 - Standard 19-tile pointy-top hex island (54 vertices, 72 edges, 9 ports)
 - Seafarers: Heading for New Shores (4P 42-tile & 3P/2P 35-tile)
 - Seafarers: The Fog Islands (42-tile with private server-side fog decks)
+- Seafarers: The Four Islands (42-tile, 4 disconnected islands)
+- Seafarers: Through the Desert (42-tile, main continent + desert barrier + outer zones)
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from collections import deque
 from dataclasses import dataclass, field
 import math
 import random
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 RESOURCES: Tuple[str, ...] = ("wood", "brick", "sheep", "wheat", "ore")
 
@@ -206,6 +208,149 @@ FOG_TERRAIN_DECK: Tuple[str, ...] = (
 )
 FOG_NUMBER_DECK: Tuple[int, ...] = (3, 4, 5, 6, 8, 9, 10, 11)
 
+# Unified 42-tile 6x7 Seafarers frame (aspect ratio 1.40)
+SEAFARERS_FRAME_42: Tuple[Tuple[int, int], ...] = (
+    # r = -2: q in [0..6]
+    (0, -2), (1, -2), (2, -2), (3, -2), (4, -2), (5, -2), (6, -2),
+    # r = -1: q in [-1..5]
+    (-1, -1), (0, -1), (1, -1), (2, -1), (3, -1), (4, -1), (5, -1),
+    # r = 0: q in [-1..5]
+    (-1, 0), (0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0),
+    # r = 1: q in [-2..4]
+    (-2, 1), (-1, 1), (0, 1), (1, 1), (2, 1), (3, 1), (4, 1),
+    # r = 2: q in [-2..4]
+    (-2, 2), (-1, 2), (0, 2), (1, 2), (2, 2), (3, 2), (4, 2),
+    # r = 3: q in [-3..3]
+    (-3, 3), (-2, 3), (-1, 3), (0, 3), (1, 3), (2, 3), (3, 3),
+)
+
+# Scenario 2: The Four Islands — 42 tiles (22 land across 4 disconnected islands + 20 sea)
+FOUR_ISLANDS_GROUPS: Tuple[Tuple[Tuple[int, int], ...], ...] = (
+    # Island 0 (NW, 6 tiles)
+    ((0, -2), (1, -2), (2, -2), (-1, -1), (0, -1), (1, -1)),
+    # Island 1 (NE, 5 tiles)
+    ((5, -2), (6, -2), (4, -1), (5, -1), (4, 0)),
+    # Island 2 (SW, 5 tiles)
+    ((-2, 1), (-1, 1), (-2, 2), (-1, 2), (-2, 3)),
+    # Island 3 (SE, 6 tiles)
+    ((2, 2), (3, 2), (4, 2), (1, 3), (2, 3), (3, 3)),
+)
+FOUR_ISLANDS_TERRAINS: Tuple[str, ...] = (
+    "forest", "forest", "forest", "forest", "forest",
+    "pasture", "pasture", "pasture", "pasture", "pasture",
+    "fields", "fields", "fields", "fields",
+    "hills", "hills", "hills", "hills",
+    "mountains", "mountains", "mountains", "mountains",
+)
+FOUR_ISLANDS_NUMBERS: Tuple[int, ...] = (
+    2, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 8, 8, 9, 9, 9, 10, 10, 10, 11, 11, 12,
+)
+
+# Scenario 4: Through the Desert — 42 tiles (14 main + 3 desert + 9 outer + 16 sea)
+DESERT_MAIN_COORDS: Tuple[Tuple[int, int], ...] = (
+    (2, -2), (3, -2), (4, -2),
+    (1, -1), (2, -1), (3, -1),
+    (1, 0), (2, 0), (3, 0),
+    (0, 1), (1, 1), (2, 1),
+    (0, 2), (1, 2),
+)
+DESERT_BARRIER_COORDS: Tuple[Tuple[int, int], ...] = (
+    (1, -2), (0, -1), (0, 0),
+)
+DESERT_OUTER_GROUPS: Tuple[Tuple[Tuple[int, int], ...], ...] = (
+    # Island 1: NW Beyond-Desert strip (3 tiles, contains 1 gold)
+    ((0, -2), (-1, -1), (-1, 0)),
+    # Island 2: E Outer Island (3 tiles, contains 1 gold)
+    ((6, -2), (5, -1), (5, 0)),
+    # Island 3: SE Outer Island (3 tiles)
+    ((3, 2), (2, 3), (3, 3)),
+)
+DESERT_MAIN_TERRAINS: Tuple[str, ...] = (
+    "forest", "forest", "forest",
+    "pasture", "pasture", "pasture",
+    "fields", "fields", "fields",
+    "hills", "hills", "hills",
+    "mountains", "mountains",
+)
+DESERT_MAIN_NUMBERS: Tuple[int, ...] = (
+    2, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 11,
+)
+DESERT_OUTER_NON_GOLD_TERRAINS: Tuple[str, ...] = (
+    "hills", "hills", "mountains", "mountains", "fields", "pasture", "forest",
+)
+DESERT_OUTER_NUMBERS: Tuple[int, ...] = (3, 4, 5, 6, 8, 9, 10, 11, 12)
+
+# Unified 48-tile 6x8 Seafarers frame (aspect ratio 1.58)
+SEAFARERS_FRAME_48: Tuple[Tuple[int, int], ...] = (
+    # r = -2: q in [0..7]
+    (0, -2), (1, -2), (2, -2), (3, -2), (4, -2), (5, -2), (6, -2), (7, -2),
+    # r = -1: q in [-1..6]
+    (-1, -1), (0, -1), (1, -1), (2, -1), (3, -1), (4, -1), (5, -1), (6, -1),
+    # r = 0: q in [-1..6]
+    (-1, 0), (0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0),
+    # r = 1: q in [-2..5]
+    (-2, 1), (-1, 1), (0, 1), (1, 1), (2, 1), (3, 1), (4, 1), (5, 1),
+    # r = 2: q in [-2..5]
+    (-2, 2), (-1, 2), (0, 2), (1, 2), (2, 2), (3, 2), (4, 2), (5, 2),
+    # r = 3: q in [-3..4]
+    (-3, 3), (-2, 3), (-1, 3), (0, 3), (1, 3), (2, 3), (3, 3), (4, 3),
+)
+
+# Scenario 5: The Forgotten Tribe — 48 tiles (15 main + 6 tribe small islands + 27 sea)
+TRIBE_MAIN_COORDS: Tuple[Tuple[int, int], ...] = (
+    (2, -1), (3, -1), (4, -1),
+    (1, 0), (2, 0), (3, 0), (4, 0),
+    (1, 1), (2, 1), (3, 1), (4, 1),
+    (0, 2), (1, 2), (2, 2), (3, 2),
+)
+TRIBE_MAIN_TERRAINS: Tuple[str, ...] = (
+    "forest", "forest", "forest",
+    "pasture", "pasture", "pasture",
+    "fields", "fields", "fields",
+    "hills", "hills", "hills",
+    "mountains", "mountains",
+    "desert",
+)
+TRIBE_MAIN_NUMBERS: Tuple[int, ...] = (
+    2, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 11,
+)
+TRIBE_ISLAND_COORDS: Tuple[Tuple[int, int], ...] = (
+    (0, -2), (7, -2), (6, 0), (4, 3), (-2, 3), (-1, 0),
+)
+TRIBE_HARBOR_TYPES: Tuple[str, ...] = (
+    "wood", "brick", "sheep", "wheat", "ore", "3:1",
+)
+
+# Scenario 6: Cloth for Catan — 48 tiles (9 west + 9 east + 4 native islands + 26 sea)
+CLOTH_WEST_COORDS: Tuple[Tuple[int, int], ...] = (
+    (0, -2), (1, -2),
+    (-1, -1), (0, -1),
+    (-1, 0), (0, 0),
+    (-2, 1), (-1, 1),
+    (-2, 2),
+)
+CLOTH_EAST_COORDS: Tuple[Tuple[int, int], ...] = (
+    (7, -2),
+    (5, -1), (6, -1),
+    (5, 0), (6, 0),
+    (4, 1), (5, 1),
+    (3, 2), (4, 2),
+)
+CLOTH_MAIN_TERRAINS: Tuple[str, ...] = (
+    "forest", "forest", "forest", "forest",
+    "pasture", "pasture", "pasture", "pasture",
+    "fields", "fields", "fields", "fields",
+    "hills", "hills", "hills",
+    "mountains", "mountains", "mountains",
+)
+CLOTH_MAIN_NUMBERS: Tuple[int, ...] = (
+    2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11, 12,
+)
+CLOTH_NATIVE_COORDS: Tuple[Tuple[int, int], ...] = (
+    (3, -2), (2, 0), (0, 2), (1, 3),
+)
+CLOTH_VILLAGE_NUMBERS: Tuple[int, ...] = (2, 3, 4, 5, 6, 8, 9, 10)
+
 
 @dataclass
 class Tile:
@@ -221,6 +366,8 @@ class Tile:
     neighbor_tile_ids: List[int] = field(default_factory=list)
     island_id: Optional[int] = None
     is_fog: bool = False
+    buildable: bool = True
+    is_wasteland: bool = False
 
     @property
     def resource(self) -> Optional[str]:
@@ -238,6 +385,8 @@ class Tile:
             "number": None if self.is_fog else self.number,
             "island_id": self.island_id,
             "is_fog": self.is_fog,
+            "buildable": self.buildable,
+            "is_wasteland": self.is_wasteland,
             "vertex_ids": list(self.vertex_ids),
             "edge_ids": list(self.edge_ids),
             "neighbor_tile_ids": list(self.neighbor_tile_ids),
@@ -534,6 +683,58 @@ def _order_perimeter_edges_cyclic(
     return ordered
 
 
+
+
+PIRATES_MAIN_COORDS: Tuple[Tuple[int, int], ...] = (
+    (4, -2), (5, -2), (6, -2),
+    (3, -1), (4, -1), (5, -1), (6, -1),
+    (3, 0), (4, 0), (5, 0),
+    (3, 1), (4, 1),
+    (2, 2), (3, 2),
+)
+
+PIRATES_WEST_COORDS: Tuple[Tuple[int, int], ...] = (
+    (0, 0), (1, 0), (-1, 1), (0, 1),
+)
+
+PIRATE_TRACK_COORDS: Tuple[Tuple[int, int], ...] = (
+    (-1, 0), (0, -1), (1, -1), (2, -1), (2, 0),
+    (1, 1), (0, 2), (-1, 2), (-2, 2), (-2, 1),
+)
+
+PIRATES_MAIN_TERRAINS: Tuple[str, ...] = (
+    "forest", "forest", "forest",
+    "pasture", "pasture", "pasture",
+    "fields", "fields", "fields",
+    "hills", "hills", "hills",
+    "mountains", "mountains",
+)
+
+PIRATES_MAIN_NUMBERS: Tuple[int, ...] = (2, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 11)
+
+WONDERS_MAIN_COORDS: Tuple[Tuple[int, int], ...] = (
+    (1, -2), (2, -2), (3, -2),
+    (0, -1), (1, -1), (2, -1), (3, -1),
+    (0, 0), (1, 0), (2, 0), (3, 0),
+    (-1, 1), (0, 1), (1, 1), (2, 1),
+    (-1, 2), (0, 2), (1, 2),
+)
+
+WONDERS_WASTELAND_COORDS: Tuple[Tuple[int, int], ...] = ((-1, 1), (-1, 2))
+WONDERS_OUTER1_COORDS: Tuple[Tuple[int, int], ...] = ((5, -2), (6, -2), (5, -1))
+WONDERS_OUTER2_COORDS: Tuple[Tuple[int, int], ...] = ((4, 1), (5, 1), (4, 2))
+
+WONDERS_MAIN_TERRAINS: Tuple[str, ...] = (
+    "forest", "forest", "forest", "forest",
+    "pasture", "pasture", "pasture",
+    "fields", "fields", "fields",
+    "hills", "hills", "hills",
+    "mountains", "mountains", "mountains",
+)
+
+WONDERS_MAIN_NUMBERS: Tuple[int, ...] = (2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 11, 12)
+WONDERS_OUTER_NUMBERS: Tuple[int, ...] = (4, 5, 6, 8, 9, 10)
+
 class Board:
     """Hexagonal Catan board graph supporting standard and Seafarers scenarios."""
 
@@ -545,6 +746,12 @@ class Board:
         ports: List[Port],
         default_robber_tile_id: Optional[int] = -1,
         default_pirate_tile_id: Optional[int] = None,
+        tribe_gifts: Optional[Dict[int, Dict[str, Any]]] = None,
+        villages: Optional[Dict[int, Dict[str, Any]]] = None,
+        pirate_track: Optional[List[int]] = None,
+        pirate_fortresses: Optional[Dict[int, Dict[str, Any]]] = None,
+        strait_vertices: Optional[List[int]] = None,
+        wasteland_vertices: Optional[List[int]] = None,
     ) -> None:
         self.tiles: List[Tile] = tiles
         self.vertices: List[Vertex] = vertices
@@ -566,6 +773,12 @@ class Board:
         else:
             self.default_robber_tile_id = default_robber_tile_id
         self.default_pirate_tile_id: Optional[int] = default_pirate_tile_id
+        self.tribe_gifts: Dict[int, Dict[str, Any]] = dict(tribe_gifts) if tribe_gifts else {}
+        self.villages: Dict[int, Dict[str, Any]] = dict(villages) if villages else {}
+        self.pirate_track: List[int] = list(pirate_track) if pirate_track else []
+        self.pirate_fortresses: Dict[int, Dict[str, Any]] = dict(pirate_fortresses) if pirate_fortresses else {}
+        self.strait_vertices: List[int] = list(strait_vertices) if strait_vertices else []
+        self.wasteland_vertices: List[int] = list(wasteland_vertices) if wasteland_vertices else []
 
     @property
     def desert_tile_id(self) -> int:
@@ -623,6 +836,16 @@ class Board:
                 return True
         return False
 
+    def is_buildable_land_vertex(self, vertex_id: int) -> bool:
+        """Return True if vertex_id touches at least one buildable revealed land tile and is not a native village."""
+        if vertex_id in self.villages:
+            return False
+        for tid in self.vertices[vertex_id].tile_ids:
+            tile = self.tiles[tid]
+            if not tile.is_fog and tile.terrain not in ("sea", "fog") and tile.buildable:
+                return True
+        return False
+
     def has_adjacent_red_numbers(self) -> bool:
         """Return True if any two neighboring tiles both have numbers in {6, 8}."""
         for tile in self.tiles:
@@ -638,7 +861,13 @@ class Board:
             "tiles": [t.to_dict() for t in self.tiles],
             "vertices": [v.to_dict() for v in self.vertices],
             "edges": [e.to_dict(edge_kind=self.edge_kind(e.id)) for e in self.edges],
-            "ports": [p.to_dict() for p in self.ports],
+            "ports": [p.to_dict() if hasattr(p, "to_dict") else dict(p) for p in self.ports],
+            "tribe_gifts": {str(eid): dict(info) for eid, info in self.tribe_gifts.items()},
+            "villages": {str(vid): dict(info) for vid, info in self.villages.items()},
+            "pirate_track": list(self.pirate_track),
+            "pirate_fortresses": {str(vid): dict(info) for vid, info in self.pirate_fortresses.items()},
+            "strait_vertices": list(self.strait_vertices),
+            "wasteland_vertices": list(self.wasteland_vertices),
         }
 
     @classmethod
@@ -1048,3 +1277,485 @@ class Board:
             default_pirate_tile_id=pirate_tid,
         )
         return board, fog_terrain_deck, fog_number_deck
+
+    @classmethod
+    def generate_seafarers_four_islands(
+        cls,
+        rng: Optional[random.Random] = None,
+    ) -> "Board":
+        """Generate The Four Islands 42-tile board (4 disconnected islands, 9 ports, no desert)."""
+        rng = rng or random.Random()
+        island_coords_list = [list(group) for group in FOUR_ISLANDS_GROUPS]
+        land_coords = [c for group in island_coords_list for c in group]
+        land_set = set(land_coords)
+        sea_coords = [c for c in SEAFARERS_FRAME_42 if c not in land_set]
+
+        # Shuffle terrains ensuring each island has at least 3 distinct resource types
+        terrains_by_island: List[List[str]] = []
+        pool_t = list(FOUR_ISLANDS_TERRAINS)
+        for _ in range(300):
+            rng.shuffle(pool_t)
+            chunks: List[List[str]] = []
+            offset = 0
+            ok = True
+            for group in island_coords_list:
+                chunk = pool_t[offset : offset + len(group)]
+                offset += len(group)
+                if len(set(chunk)) < 3:
+                    ok = False
+                    break
+                chunks.append(chunk)
+            if ok:
+                terrains_by_island = chunks
+                break
+        if not terrains_by_island:
+            raise RuntimeError("Failed to distribute Four Islands terrains with >=3 types per island")
+
+        # Assign numbers: exactly 1 red number (6 or 8) per island -> guaranteed no adjacent reds
+        red_nums = [n for n in FOUR_ISLANDS_NUMBERS if n in (6, 8)]
+        non_red_nums = [n for n in FOUR_ISLANDS_NUMBERS if n not in (6, 8)]
+        rng.shuffle(red_nums)
+        rng.shuffle(non_red_nums)
+        non_red_iter = iter(non_red_nums)
+
+        specs_unsorted: List[Tuple[int, int, str, Optional[int], Optional[int], bool]] = []
+        for iid, (group, chunk_t) in enumerate(zip(island_coords_list, terrains_by_island)):
+            red_pos = rng.randrange(len(group))
+            for idx, (q, r) in enumerate(group):
+                num = red_nums[iid] if idx == red_pos else next(non_red_iter)
+                specs_unsorted.append((q, r, chunk_t[idx], num, iid, False))
+        for q, r in sea_coords:
+            specs_unsorted.append((q, r, "sea", None, None, False))
+
+        specs = sorted(specs_unsorted, key=lambda s: (s[1], s[0]))
+        tiles, vertices, edges, coord_to_tid = cls._build_graph_from_specs(specs)
+
+        island_tid_groups = [{coord_to_tid[c] for c in group} for group in island_coords_list]
+        port_types = list(STANDARD_PORT_TYPES)
+        rng.shuffle(port_types)
+        # 9 ports distributed evenly across 4 islands (3 on island 0 or 3, 2 on the rest)
+        port_counts = [3, 2, 2, 2] if rng.random() < 0.5 else [2, 2, 2, 3]
+        ports = cls._attach_island_ports(
+            tiles, vertices, edges, island_tid_groups, port_counts, port_types
+        )
+        pirate_tid = coord_to_tid[(2, 0)]
+        return cls(
+            tiles=tiles,
+            vertices=vertices,
+            edges=edges,
+            ports=ports,
+            default_robber_tile_id=None,
+            default_pirate_tile_id=pirate_tid,
+        )
+
+    @classmethod
+    def generate_seafarers_desert(
+        cls,
+        rng: Optional[random.Random] = None,
+    ) -> "Board":
+        """Generate Through the Desert 42-tile board (main continent + 3-hex desert barrier + 3 outer zones)."""
+        rng = rng or random.Random()
+        main_coords = list(DESERT_MAIN_COORDS)
+        barrier_coords = list(DESERT_BARRIER_COORDS)
+        outer_groups = [list(group) for group in DESERT_OUTER_GROUPS]
+
+        main_terrains = list(DESERT_MAIN_TERRAINS)
+        rng.shuffle(main_terrains)
+        main_numbers = _assign_numbers_no_adj_red(main_coords, DESERT_MAIN_NUMBERS, rng)
+
+        # Outer 9 tiles: 1 gold on island 1, 1 gold on island 2, remaining 7 shuffled across remaining slots
+        non_gold_pool = list(DESERT_OUTER_NON_GOLD_TERRAINS)
+        rng.shuffle(non_gold_pool)
+        non_gold_iter = iter(non_gold_pool)
+
+        outer_coords_flat: List[Tuple[int, int]] = []
+        outer_island_ids: List[int] = []
+        outer_terrains: List[str] = []
+        gold_coords: Set[Tuple[int, int]] = set()
+        for iid, group in enumerate(outer_groups, start=1):
+            gold_idx = rng.randrange(len(group)) if iid in (1, 2) else -1
+            for idx, c in enumerate(group):
+                outer_coords_flat.append(c)
+                outer_island_ids.append(iid)
+                if idx == gold_idx:
+                    outer_terrains.append("gold")
+                    gold_coords.add(c)
+                else:
+                    outer_terrains.append(next(non_gold_iter))
+
+        outer_numbers = _assign_numbers_no_adj_red(
+            outer_coords_flat, DESERT_OUTER_NUMBERS, rng, gold_coords=gold_coords
+        )
+
+        land_set = set(main_coords) | set(barrier_coords) | set(outer_coords_flat)
+        sea_coords = [c for c in SEAFARERS_FRAME_42 if c not in land_set]
+
+        specs_unsorted: List[Tuple[int, int, str, Optional[int], Optional[int], bool]] = []
+        for i, (q, r) in enumerate(main_coords):
+            specs_unsorted.append((q, r, main_terrains[i], main_numbers[i], 0, False))
+        for q, r in barrier_coords:
+            specs_unsorted.append((q, r, "desert", None, 0, False))
+        for i, (q, r) in enumerate(outer_coords_flat):
+            specs_unsorted.append(
+                (q, r, outer_terrains[i], outer_numbers[i], outer_island_ids[i], False)
+            )
+        for q, r in sea_coords:
+            specs_unsorted.append((q, r, "sea", None, None, False))
+
+        specs = sorted(specs_unsorted, key=lambda s: (s[1], s[0]))
+        tiles, vertices, edges, coord_to_tid = cls._build_graph_from_specs(specs)
+
+        # Attach 9 non-overlapping ports along main continent (island_id == 0) sea-facing perimeter
+        main_continent_tids = {coord_to_tid[c] for c in main_coords + barrier_coords}
+        port_types = list(STANDARD_PORT_TYPES)
+        rng.shuffle(port_types)
+        ports = cls._attach_island_ports(
+            tiles, vertices, edges, [main_continent_tids], [9], port_types
+        )
+        robber_tid = coord_to_tid[(0, -1)]
+        pirate_tid = coord_to_tid[(4, 0)]
+        return cls(
+            tiles=tiles,
+            vertices=vertices,
+            edges=edges,
+            ports=ports,
+            default_robber_tile_id=robber_tid,
+            default_pirate_tile_id=pirate_tid,
+        )
+
+    @classmethod
+    def generate_seafarers_tribe(
+        cls,
+        rng: Optional[random.Random] = None,
+    ) -> "Board":
+        """Generate The Forgotten Tribe 48-tile board (15-hex portless main island + 6 tribe islands + 18 gifts)."""
+        rng = rng or random.Random()
+        main_coords = list(TRIBE_MAIN_COORDS)
+        main_terrains = list(TRIBE_MAIN_TERRAINS)
+        rng.shuffle(main_terrains)
+
+        prod_coords = [c for c, t in zip(main_coords, main_terrains) if t != "desert"]
+        prod_numbers = _assign_numbers_no_adj_red(prod_coords, TRIBE_MAIN_NUMBERS, rng)
+        prod_num_iter = iter(prod_numbers)
+
+        land_set = set(main_coords) | set(TRIBE_ISLAND_COORDS)
+        sea_coords = [c for c in SEAFARERS_FRAME_48 if c not in land_set]
+
+        specs_unsorted: List[Tuple[int, int, str, Optional[int], Optional[int], bool]] = []
+        for c, t in zip(main_coords, main_terrains):
+            num = None if t == "desert" else next(prod_num_iter)
+            specs_unsorted.append((c[0], c[1], t, num, 0, False))
+        for idx, (q, r) in enumerate(TRIBE_ISLAND_COORDS, start=1):
+            specs_unsorted.append((q, r, "pasture", None, idx, False))
+        for q, r in sea_coords:
+            specs_unsorted.append((q, r, "sea", None, None, False))
+
+        specs = sorted(specs_unsorted, key=lambda s: (s[1], s[0]))
+        tiles, vertices, edges, coord_to_tid = cls._build_graph_from_specs(specs)
+
+        # Mark the 6 tribe small islands as non-buildable
+        tribe_tids: List[int] = []
+        for c in TRIBE_ISLAND_COORDS:
+            tid = coord_to_tid[c]
+            tiles[tid].buildable = False
+            tribe_tids.append(tid)
+
+        # Build 18 tribe gift payloads: 8 VP (+1), 4 dev_card, 6 harbors (5 specific + 1 3:1)
+        gift_pool: List[Dict[str, Any]] = []
+        for _ in range(8):
+            gift_pool.append({"kind": "vp", "vp": 1, "claimed_by": None})
+        for _ in range(4):
+            gift_pool.append({"kind": "dev_card", "claimed_by": None})
+        for pt in TRIBE_HARBOR_TYPES:
+            gift_pool.append({"kind": "harbor", "port_type": pt, "claimed_by": None})
+        rng.shuffle(gift_pool)
+
+        # Pick 3 alternating edges on each tribe island, preferring parity with more in-frame sea neighbors
+        gift_edges: List[int] = []
+        for tid in tribe_tids:
+            eids = tiles[tid].edge_ids
+            even_eids = [eids[0], eids[2], eids[4]]
+            odd_eids = [eids[1], eids[3], eids[5]]
+            even_in_sea = sum(1 for eid in even_eids if len(edges[eid].tile_ids) == 2)
+            odd_in_sea = sum(1 for eid in odd_eids if len(edges[eid].tile_ids) == 2)
+            chosen = even_eids if even_in_sea >= odd_in_sea else odd_eids
+            gift_edges.extend(chosen)
+
+        tribe_gifts: Dict[int, Dict[str, Any]] = {}
+        for eid, payload in zip(gift_edges, gift_pool):
+            tribe_gifts[eid] = dict(payload)
+
+        robber_tid = next(t.id for t in tiles if t.terrain == "desert")
+        pirate_tid = coord_to_tid[(0, 0)]
+        return cls(
+            tiles=tiles,
+            vertices=vertices,
+            edges=edges,
+            ports=[],
+            default_robber_tile_id=robber_tid,
+            default_pirate_tile_id=pirate_tid,
+            tribe_gifts=tribe_gifts,
+        )
+
+    @classmethod
+    def generate_seafarers_cloth(
+        cls,
+        rng: Optional[random.Random] = None,
+    ) -> "Board":
+        """Generate Cloth for Catan 48-tile board (West 9 + East 9 main islands, 8 ports, 4 native islands, 8 villages)."""
+        rng = rng or random.Random()
+        west_coords = list(CLOTH_WEST_COORDS)
+        east_coords = list(CLOTH_EAST_COORDS)
+        main_coords = west_coords + east_coords
+        main_terrains = list(CLOTH_MAIN_TERRAINS)
+        rng.shuffle(main_terrains)
+        main_numbers = _assign_numbers_no_adj_red(main_coords, CLOTH_MAIN_NUMBERS, rng)
+
+        land_set = set(main_coords) | set(CLOTH_NATIVE_COORDS)
+        sea_coords = [c for c in SEAFARERS_FRAME_48 if c not in land_set]
+
+        specs_unsorted: List[Tuple[int, int, str, Optional[int], Optional[int], bool]] = []
+        for i, (q, r) in enumerate(main_coords):
+            specs_unsorted.append((q, r, main_terrains[i], main_numbers[i], 0, False))
+        for idx, (q, r) in enumerate(CLOTH_NATIVE_COORDS, start=1):
+            specs_unsorted.append((q, r, "pasture", None, idx, False))
+        for q, r in sea_coords:
+            specs_unsorted.append((q, r, "sea", None, None, False))
+
+        specs = sorted(specs_unsorted, key=lambda s: (s[1], s[0]))
+        tiles, vertices, edges, coord_to_tid = cls._build_graph_from_specs(specs)
+
+        # Mark 4 native small islands as non-buildable
+        native_tids: List[int] = []
+        for c in CLOTH_NATIVE_COORDS:
+            tid = coord_to_tid[c]
+            tiles[tid].buildable = False
+            native_tids.append(tid)
+
+        # Attach 8 non-overlapping ports (4 on West main island, 4 on East main island)
+        west_tids = {coord_to_tid[c] for c in west_coords}
+        east_tids = {coord_to_tid[c] for c in east_coords}
+        port_types = list(COMPACT_PORT_TYPES)
+        rng.shuffle(port_types)
+        ports = cls._attach_island_ports(
+            tiles, vertices, edges, [west_tids, east_tids], [4, 4], port_types
+        )
+
+        # Create 8 native villages: 2 opposite coastal vertices per native island
+        v_nums = list(CLOTH_VILLAGE_NUMBERS)
+        rng.shuffle(v_nums)
+        v_num_iter = iter(v_nums)
+        villages: Dict[int, Dict[str, Any]] = {}
+        for tid in native_tids:
+            vids = tiles[tid].vertex_ids
+            # Choose opposite pair (k, k+3) with maximal in-frame sea adjacency
+            best_pair = (vids[0], vids[3])
+            best_score = -1
+            for k in range(3):
+                va, vb = vids[k], vids[k + 3]
+                sc = sum(
+                    1
+                    for vid in (va, vb)
+                    for ntid in vertices[vid].tile_ids
+                    if tiles[ntid].terrain == "sea"
+                )
+                if sc > best_score:
+                    best_score = sc
+                    best_pair = (va, vb)
+            for vid in best_pair:
+                villages[vid] = {
+                    "vertex_id": vid,
+                    "tile_id": tid,
+                    "number": next(v_num_iter),
+                    "cloth_left": 5,
+                    "connected_players": [],
+                }
+
+        pirate_tid = coord_to_tid[(3, 0)]
+        return cls(
+            tiles=tiles,
+            vertices=vertices,
+            edges=edges,
+            ports=ports,
+            default_robber_tile_id=None,
+            default_pirate_tile_id=pirate_tid,
+            villages=villages,
+        )
+
+    @classmethod
+    def generate_seafarers_pirates(
+        cls,
+        rng: Optional[random.Random] = None,
+        player_specs: Optional[Sequence[Tuple[str, str]]] = None,
+    ) -> "Board":
+        """Generate The Pirate Islands 48-tile board (14 East main + 4 West pirate island + 10-hex track + 20 other sea)."""
+        r = rng or random.Random()
+        main_coords = list(PIRATES_MAIN_COORDS)
+        main_terrains = list(PIRATES_MAIN_TERRAINS)
+        r.shuffle(main_terrains)
+        main_nums = _assign_numbers_no_adj_red(main_coords, PIRATES_MAIN_NUMBERS, r)
+        main_map = {
+            c: (t, n) for c, t, n in zip(main_coords, main_terrains, main_nums)
+        }
+        west_map: Dict[Tuple[int, int], Tuple[str, Optional[int]]] = {
+            (0, 0): ("desert", None),
+            (-1, 1): ("desert", None),
+            (1, 0): ("gold", 6),
+            (0, 1): ("mountains", 8),
+        }
+
+        tile_specs: List[Tuple[int, int, str, Optional[int], Optional[int], bool]] = []
+        for q, rr in SEAFARERS_FRAME_48:
+            c = (q, rr)
+            if c in main_map:
+                terrain, num = main_map[c]
+                tile_specs.append((q, rr, terrain, num, 0, False))
+            elif c in west_map:
+                terrain, num = west_map[c]
+                tile_specs.append((q, rr, terrain, num, 1, False))
+            else:
+                tile_specs.append((q, rr, "sea", None, None, False))
+
+        tiles, vertices, edges, coord_to_tid = cls._build_graph_from_specs(tile_specs)
+        pirate_track = [coord_to_tid[c] for c in PIRATE_TRACK_COORDS]
+        track_set = set(pirate_track)
+
+        main_tids = {coord_to_tid[c] for c in main_coords}
+        ptypes = list(COMPACT_PORT_TYPES)
+        r.shuffle(ptypes)
+        ports = cls._attach_island_ports(tiles, vertices, edges, [main_tids], [len(ptypes)], ptypes)
+
+        priority_tids = {coord_to_tid[(1, 0)], coord_to_tid[(0, 1)]}
+        west_tids = {coord_to_tid[c] for c in PIRATES_WEST_COORDS}
+        cand_verts: List[int] = []
+        for v in vertices:
+            if any(tid in priority_tids for tid in v.tile_ids) and any(tid in track_set for tid in v.tile_ids):
+                cand_verts.append(v.id)
+        fallback_verts = [
+            v.id for v in vertices
+            if v.id not in cand_verts
+            and any(tid in west_tids for tid in v.tile_ids)
+            and any(tid in track_set for tid in v.tile_ids)
+        ]
+        all_cands = sorted(cand_verts, key=lambda vid: (vertices[vid].y, -vertices[vid].x)) + sorted(
+            fallback_verts, key=lambda vid: (vertices[vid].y, -vertices[vid].x)
+        )
+
+        selected_forts: List[int] = []
+
+        def _bt_forts(idx: int) -> bool:
+            if len(selected_forts) == 4:
+                return True
+            if idx >= len(all_cands) or len(selected_forts) + (len(all_cands) - idx) < 4:
+                return False
+            vid = all_cands[idx]
+            if all(vid not in vertices[prev].neighbor_vertex_ids for prev in selected_forts):
+                selected_forts.append(vid)
+                if _bt_forts(idx + 1):
+                    return True
+                selected_forts.pop()
+            return _bt_forts(idx + 1)
+
+        if not _bt_forts(0):
+            raise RuntimeError("Could not find 4 pairwise non-adjacent pirate fortress vertices")
+
+        specs = list(player_specs) if player_specs else []
+        pirate_fortresses: Dict[int, Dict[str, Any]] = {}
+        for idx, (pid, color) in enumerate(specs):
+            if idx >= len(selected_forts):
+                break
+            vid = selected_forts[idx]
+            pirate_fortresses[vid] = {
+                "vertex_id": vid,
+                "owner_id": pid,
+                "color": color,
+                "layers": 3,
+                "conquered": False,
+            }
+
+        return cls(
+            tiles=tiles,
+            vertices=vertices,
+            edges=edges,
+            ports=ports,
+            default_robber_tile_id=None,
+            default_pirate_tile_id=pirate_track[0],
+            pirate_track=pirate_track,
+            pirate_fortresses=pirate_fortresses,
+        )
+
+    @classmethod
+    def generate_seafarers_wonders(cls, rng: Optional[random.Random] = None) -> "Board":
+        """Generate Wonders of Catan 48-tile board (18 main with 2 wastelands + 2x3 outer islands + 24 sea)."""
+        r = rng or random.Random()
+        wasteland_set = set(WONDERS_WASTELAND_COORDS)
+        prod_main_coords = [c for c in WONDERS_MAIN_COORDS if c not in wasteland_set]
+        main_terrains = list(WONDERS_MAIN_TERRAINS)
+        r.shuffle(main_terrains)
+        main_nums = _assign_numbers_no_adj_red(prod_main_coords, WONDERS_MAIN_NUMBERS, r)
+        main_map = {
+            c: (t, n) for c, t, n in zip(prod_main_coords, main_terrains, main_nums)
+        }
+
+        o1_terrains = ["gold", "mountains", "hills"]
+        o2_terrains = ["gold", "forest", "fields"]
+        r.shuffle(o1_terrains)
+        r.shuffle(o2_terrains)
+        outer_coords = list(WONDERS_OUTER1_COORDS) + list(WONDERS_OUTER2_COORDS)
+        outer_terrains = o1_terrains + o2_terrains
+        gold_coords = {c for c, t in zip(outer_coords, outer_terrains) if t == "gold"}
+        outer_nums = _assign_numbers_no_adj_red(outer_coords, WONDERS_OUTER_NUMBERS, r, gold_coords=gold_coords)
+        outer_map = {
+            c: (t, n, 1 if c in WONDERS_OUTER1_COORDS else 2)
+            for c, t, n in zip(outer_coords, outer_terrains, outer_nums)
+        }
+
+        tile_specs: List[Tuple[int, int, str, Optional[int], Optional[int], bool]] = []
+        for q, rr in SEAFARERS_FRAME_48:
+            c = (q, rr)
+            if c in wasteland_set:
+                tile_specs.append((q, rr, "desert", None, 0, False))
+            elif c in main_map:
+                terrain, num = main_map[c]
+                tile_specs.append((q, rr, terrain, num, 0, False))
+            elif c in outer_map:
+                terrain, num, iid = outer_map[c]
+                tile_specs.append((q, rr, terrain, num, iid, False))
+            else:
+                tile_specs.append((q, rr, "sea", None, None, False))
+
+        tiles, vertices, edges, coord_to_tid = cls._build_graph_from_specs(tile_specs)
+        for wc in WONDERS_WASTELAND_COORDS:
+            tiles[coord_to_tid[wc]].is_wasteland = True
+
+        waste_tids = {coord_to_tid[wc] for wc in WONDERS_WASTELAND_COORDS}
+        wasteland_vertices = sorted(
+            v.id for v in vertices if any(tid in waste_tids for tid in v.tile_ids)
+        )
+
+        strait_land_tids = {coord_to_tid[c] for c in ((3, -2), (3, -1), (5, -2), (5, -1))}
+        strait_sea_tids = {coord_to_tid[c] for c in ((4, -2), (4, -1))}
+        strait_vertices = sorted(
+            v.id for v in vertices
+            if any(tid in strait_land_tids for tid in v.tile_ids)
+            and any(tid in strait_sea_tids for tid in v.tile_ids)
+        )
+
+        main_tids = {coord_to_tid[c] for c in WONDERS_MAIN_COORDS}
+        ptypes = list(COMPACT_PORT_TYPES)
+        r.shuffle(ptypes)
+        ports = cls._attach_island_ports(tiles, vertices, edges, [main_tids], [len(ptypes)], ptypes)
+
+        robber_tid = coord_to_tid[(-1, 1)]
+        pirate_tid = coord_to_tid[(4, 0)]
+        return cls(
+            tiles=tiles,
+            vertices=vertices,
+            edges=edges,
+            ports=ports,
+            default_robber_tile_id=robber_tid,
+            default_pirate_tile_id=pirate_tid,
+            strait_vertices=strait_vertices,
+            wasteland_vertices=wasteland_vertices,
+        )
+

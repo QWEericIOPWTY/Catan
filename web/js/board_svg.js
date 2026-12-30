@@ -588,6 +588,11 @@ export class BoardView {
       "roadHubs",
       "buildings",
       "robber",
+      "tribeGifts",
+      "villages",
+      "pirateTrack",
+      "fortresses",
+      "wondersMarkers",
       "hotspots",
     ]) {
       this.layers[name] = el("g", { id: `layer-${name}` }, this.vpG);
@@ -681,96 +686,8 @@ export class BoardView {
     }
 
     // 3. Harbors
-    for (const port of boardData.ports) {
-      const [v1, v2] = port.vertex_ids.map((vid) => boardData.vertices[vid]);
-      if (!v1 || !v2) continue;
-      const pStyle = PORT_STYLE[port.port_type] || PORT_STYLE["3:1"];
-      const hg = el("g", { class: "harbor-group" }, this.layers.harbors);
-
-      const mx = (v1.x + v2.x) / 2;
-      const my = (v1.y + v2.y) / 2;
-      let nx = port.x - mx;
-      let ny = port.y - my;
-      const nlen = Math.hypot(nx, ny) || 1;
-      nx /= nlen;
-      ny /= nlen;
-      const angleDeg = (Math.atan2(ny, nx) * 180) / Math.PI;
-
-      for (const v of [v1, v2]) {
-        const jg = el(
-          "g",
-          { transform: `translate(${v.x.toFixed(4)}, ${v.y.toFixed(4)}) rotate(${angleDeg.toFixed(1)})` },
-          hg
-        );
-        el("rect", { x: -0.02, y: -0.095, width: 0.30, height: 0.19, rx: 0.04, fill: "rgba(255,255,255,0.28)" }, jg);
-        el("rect", { x: -0.01, y: -0.075, width: 0.27, height: 0.15, rx: 0.025, fill: "#b5844c", stroke: "#5c3918", "stroke-width": 0.022 }, jg);
-        for (const px of [0.06, 0.13, 0.20]) {
-          el("line", { x1: px, y1: -0.072, x2: px, y2: 0.072, stroke: "#6e461f", "stroke-width": 0.014 }, jg);
-        }
-        el("circle", { cx: 0, cy: 0, r: 0.055, fill: "#fff9e6", stroke: pStyle.bg, "stroke-width": 0.022 }, jg);
-      }
-
-      const hx = mx + nx * 0.56;
-      const hy = my + ny * 0.56;
-
-      el("circle", { cx: hx, cy: hy, r: 0.36, fill: "rgba(255,255,255,0.16)", stroke: "rgba(255,255,255,0.38)", "stroke-width": 0.018, "stroke-dasharray": "0.09 0.06" }, hg);
-      el("circle", { cx: hx + 0.02, cy: hy + 0.03, r: 0.31, fill: "rgba(20, 32, 46, 0.32)" }, hg);
-      el("circle", { cx: hx, cy: hy, r: 0.30, fill: "#fbf1d6", stroke: pStyle.bg, "stroke-width": 0.045 }, hg);
-
-      const imgType = port.port_type === "3:1" ? "any" : port.port_type;
-      el(
-        "image",
-        {
-          href: `/assets/opt/harbor-${imgType}.webp`,
-          x: (hx - 0.27).toFixed(4),
-          y: (hy - 0.27).toFixed(4),
-          width: "0.54",
-          height: "0.54",
-          class: "hex-img",
-        },
-        hg
-      );
-
-      const rateY = hy + (ny < 0 ? -0.37 : 0.37);
-      const pillW = port.port_type === "3:1" ? 0.74 : 0.62;
-      el(
-        "rect",
-        {
-          x: (hx - pillW / 2 + 0.018).toFixed(4),
-          y: (rateY - 0.115 + 0.022).toFixed(4),
-          width: pillW.toFixed(4),
-          height: "0.23",
-          rx: "0.09",
-          fill: "rgba(18, 12, 6, 0.42)",
-        },
-        hg
-      );
-      el(
-        "rect",
-        {
-          x: (hx - pillW / 2).toFixed(4),
-          y: (rateY - 0.12).toFixed(4),
-          width: pillW.toFixed(4),
-          height: "0.23",
-          rx: "0.09",
-          fill: pStyle.bg,
-          stroke: pStyle.border,
-          "stroke-width": "0.026",
-          class: "port-rate-pill",
-        },
-        hg
-      );
-      el(
-        "text",
-        {
-          x: hx.toFixed(4),
-          y: (rateY + 0.058).toFixed(4),
-          class: "harbor-rate",
-        },
-        hg,
-        pStyle.label
-      );
-    }
+    this.renderedPortCount = 0;
+    this._syncHarbors(boardData);
 
     // 4. Robber figurine (hidden cleanly if robber_tile_id === null)
     this.robberEl = el("g", { id: "robber-piece", style: "display:none;" }, this.layers.robber);
@@ -984,17 +901,29 @@ export class BoardView {
     while (layer.firstChild) layer.removeChild(layer.firstChild);
     if (!this.isMultiIsland) return;
 
-    const groups = new Map();
-    for (const tile of game.board.tiles) {
-      if (tile.island_id !== null && tile.island_id !== undefined && tile.island_id >= 1 && tile.terrain !== "sea" && !tile.is_fog) {
-        if (!groups.has(tile.island_id)) groups.set(tile.island_id, []);
-        groups.get(tile.island_id).push(tile);
-      }
+    const mode = game.config?.mode || "";
+    if (mode !== "seafarers_shores" && mode !== "seafarers_four_islands" && mode !== "seafarers_desert") {
+      return;
     }
-    if (!groups.size) return;
 
     const me = game.players.find((p) => p.player_id === viewerId);
     const earnedSet = new Set(me?.island_bonus_ids || []);
+    const startingSet = new Set(me?.starting_island_ids || []);
+    const isFourIslands = mode === "seafarers_four_islands";
+
+    const groups = new Map();
+    for (const tile of game.board.tiles) {
+      const iid = tile.island_id;
+      if (iid === null || iid === undefined || tile.terrain === "sea" || tile.is_fog) continue;
+      if (isFourIslands) {
+        if (startingSet.has(iid)) continue;
+      } else {
+        if (iid < 1) continue;
+      }
+      if (!groups.has(iid)) groups.set(iid, []);
+      groups.get(iid).push(tile);
+    }
+    if (!groups.size) return;
 
     for (const [islandId, tiles] of groups.entries()) {
       const cx = tiles.reduce((s, t) => s + t.x, 0) / tiles.length;
@@ -1071,9 +1000,11 @@ export class BoardView {
         this.shipEls.delete(eid);
       }
     }
+    const warshipSet = new Set((game.warships || []).map((x) => String(x)));
     for (const [eid, owner] of Object.entries(ships)) {
+      const isWarship = warshipSet.has(String(eid));
       const existing = this.shipEls.get(eid);
-      if (existing && existing.owner === owner && !existing.pending) continue;
+      if (existing && existing.owner === owner && existing.isWarship === isWarship && !existing.pending) continue;
       if (existing) existing.el.remove();
 
       const edge = board.edges[Number(eid)];
@@ -1127,7 +1058,26 @@ export class BoardView {
         el("path", { d: "M -0.02 -0.02 L -0.02 -0.25 L 0.18 -0.05 Z", fill: "#fffdf7", stroke: color, "stroke-width": 0.024 }, fg);
         pending = true;
       }
-      this.shipEls.set(eid, { el: g, owner, pending });
+      if (isWarship) {
+        // Static red-gold warship shield emblem (zero 60fps animation)
+        el("circle", {
+          cx: (mx + 0.16).toFixed(4),
+          cy: (my - 0.16).toFixed(4),
+          r: "0.13",
+          fill: "#b91c1c",
+          stroke: "#fde047",
+          "stroke-width": "0.032",
+        }, g);
+        el("text", {
+          x: (mx + 0.16).toFixed(4),
+          y: (my - 0.115).toFixed(4),
+          "text-anchor": "middle",
+          fill: "#fef9c3",
+          "font-size": "0.13",
+          "font-weight": "800",
+        }, g, "⚔");
+      }
+      this.shipEls.set(eid, { el: g, owner, isWarship, pending });
     }
 
     // 3. Clean white junction hub circles ONLY where 2+ ROADS meet at an unbuilt vertex (never for ships)
@@ -1299,13 +1249,14 @@ export class BoardView {
       const style = activeTargets.style || "road";
       const isMoveSource = style === "move_ship_source";
       const isShip = style === "ship";
+      const isHarbor = style === "harbor";
       for (const eid of activeTargets.ids) {
         const edge = board.edges[eid];
         if (!edge) continue;
         const v1 = board.vertices[edge.vertex_ids[0]];
         const v2 = board.vertices[edge.vertex_ids[1]];
         const isPicked = pendingConfirm && pendingConfirm.targetId === eid;
-        const baseColor = isMoveSource ? "#38bdf8" : (isShip ? "#7dd3fc" : "#ffe066");
+        const baseColor = isHarbor ? "#34d399" : (isMoveSource ? "#38bdf8" : (isShip ? "#7dd3fc" : "#ffe066"));
         const g = el("g", { class: "legal-target" }, layer);
         el(
           "line",
@@ -1416,8 +1367,343 @@ export class BoardView {
       this._updateRevealedTiles(game.board);
     }
 
+    this._syncHarbors(game.board);
     this._updatePieces(game);
     this._renderIslandBadges(game, uiState?.viewerId);
+    this._renderTribeGifts(game);
+    this._renderVillages(game);
+    this._renderPirateTrack(game);
+    this._renderFortresses(game);
+    this._renderWondersMarkers(game);
     this._renderHotspots(game, uiState);
+  }
+
+  _syncHarbors(boardData) {
+    const ports = boardData.ports || [];
+    if (!this.layers.harbors) return;
+    if (this.renderedPortCount === ports.length) return;
+    if (this.renderedPortCount > ports.length) {
+      this.layers.harbors.replaceChildren();
+      this.renderedPortCount = 0;
+    }
+    for (let i = this.renderedPortCount; i < ports.length; i++) {
+      const port = ports[i];
+      const [v1, v2] = port.vertex_ids.map((vid) => boardData.vertices[vid]);
+      if (!v1 || !v2) continue;
+      const pStyle = PORT_STYLE[port.port_type] || PORT_STYLE["3:1"];
+      const hg = el("g", { class: "harbor-group" }, this.layers.harbors);
+
+      const mx = (v1.x + v2.x) / 2;
+      const my = (v1.y + v2.y) / 2;
+      let nx = (port.x ?? mx) - mx;
+      let ny = (port.y ?? my) - my;
+      const nlen = Math.hypot(nx, ny) || 1;
+      nx /= nlen;
+      ny /= nlen;
+      const angleDeg = (Math.atan2(ny, nx) * 180) / Math.PI;
+
+      for (const v of [v1, v2]) {
+        const jg = el(
+          "g",
+          { transform: `translate(${v.x.toFixed(4)}, ${v.y.toFixed(4)}) rotate(${angleDeg.toFixed(1)})` },
+          hg
+        );
+        el("rect", { x: -0.02, y: -0.095, width: 0.30, height: 0.19, rx: 0.04, fill: "rgba(255,255,255,0.28)" }, jg);
+        el("rect", { x: -0.01, y: -0.075, width: 0.27, height: 0.15, rx: 0.025, fill: "#b5844c", stroke: "#5c3918", "stroke-width": 0.022 }, jg);
+        for (const px of [0.06, 0.13, 0.20]) {
+          el("line", { x1: px, y1: -0.072, x2: px, y2: 0.072, stroke: "#6e461f", "stroke-width": 0.014 }, jg);
+        }
+        el("circle", { cx: 0, cy: 0, r: 0.055, fill: "#fff9e6", stroke: pStyle.bg, "stroke-width": 0.022 }, jg);
+      }
+
+      const hx = mx + nx * 0.56;
+      const hy = my + ny * 0.56;
+
+      el("circle", { cx: hx, cy: hy, r: 0.36, fill: "rgba(255,255,255,0.16)", stroke: "rgba(255,255,255,0.38)", "stroke-width": 0.018, "stroke-dasharray": "0.09 0.06" }, hg);
+      el("circle", { cx: hx + 0.02, cy: hy + 0.03, r: 0.31, fill: "rgba(20, 32, 46, 0.32)" }, hg);
+      el("circle", { cx: hx, cy: hy, r: 0.30, fill: "#fbf1d6", stroke: pStyle.bg, "stroke-width": 0.045 }, hg);
+
+      const imgType = port.port_type === "3:1" ? "any" : port.port_type;
+      el(
+        "image",
+        {
+          href: `/assets/opt/harbor-${imgType}.webp`,
+          x: (hx - 0.27).toFixed(4),
+          y: (hy - 0.27).toFixed(4),
+          width: "0.54",
+          height: "0.54",
+          class: "hex-img",
+        },
+        hg
+      );
+
+      const rateY = hy + (ny < 0 ? -0.37 : 0.37);
+      const pillW = port.port_type === "3:1" ? 0.74 : 0.62;
+      el(
+        "rect",
+        {
+          x: (hx - pillW / 2 + 0.018).toFixed(4),
+          y: (rateY - 0.115 + 0.022).toFixed(4),
+          width: pillW.toFixed(4),
+          height: "0.23",
+          rx: "0.09",
+          fill: "rgba(18, 12, 6, 0.42)",
+        },
+        hg
+      );
+      el(
+        "rect",
+        {
+          x: (hx - pillW / 2).toFixed(4),
+          y: (rateY - 0.12).toFixed(4),
+          width: pillW.toFixed(4),
+          height: "0.23",
+          rx: "0.09",
+          fill: pStyle.bg,
+          stroke: pStyle.border,
+          "stroke-width": "0.026",
+          class: "port-rate-pill",
+        },
+        hg
+      );
+      el(
+        "text",
+        {
+          x: hx.toFixed(4),
+          y: (rateY + 0.058).toFixed(4),
+          class: "harbor-rate",
+        },
+        hg,
+        pStyle.label
+      );
+    }
+    this.renderedPortCount = ports.length;
+  }
+
+  _renderTribeGifts(game) {
+    const layer = this.layers.tribeGifts;
+    if (!layer) return;
+    layer.replaceChildren();
+    const gifts = game.board?.tribe_gifts;
+    if (!gifts) return;
+
+    const PORT_SHORT = { wood: "木2:1", brick: "砖2:1", sheep: "羊2:1", wheat: "麦2:1", ore: "矿2:1", "3:1": "3:1港" };
+    for (const [eidStr, gift] of Object.entries(gifts)) {
+      if (!gift || gift.claimed_by) continue;
+      const edge = game.board.edges[Number(eidStr)];
+      if (!edge) continue;
+      const v1 = game.board.vertices[edge.vertex_ids[0]];
+      const v2 = game.board.vertices[edge.vertex_ids[1]];
+      if (!v1 || !v2) continue;
+      const mx = (v1.x + v2.x) / 2;
+      const my = (v1.y + v2.y) / 2;
+
+      let bg = "#d97706";
+      let text = "+1分";
+      if (gift.kind === "dev_card") {
+        bg = "#7c3aed";
+        text = "发展卡";
+      } else if (gift.kind === "harbor") {
+        bg = "#0f766e";
+        text = PORT_SHORT[gift.port_type] || "港口";
+      }
+
+      const g = el("g", { class: "tribe-gift-badge", "pointer-events": "none" }, layer);
+      const pw = gift.kind === "vp" ? 0.50 : 0.64;
+      el("rect", {
+        x: (mx - pw / 2).toFixed(4),
+        y: (my - 0.145).toFixed(4),
+        width: pw.toFixed(4),
+        height: "0.29",
+        rx: "0.12",
+        fill: bg,
+        stroke: "#fef3c7",
+        "stroke-width": "0.028",
+      }, g);
+      el("text", {
+        x: mx.toFixed(4),
+        y: (my + 0.055).toFixed(4),
+        "text-anchor": "middle",
+        fill: "#fffbeb",
+        "font-size": "0.155",
+        "font-weight": "700",
+      }, g, text);
+    }
+  }
+
+  _renderVillages(game) {
+    const layer = this.layers.villages;
+    if (!layer) return;
+    layer.replaceChildren();
+    const villages = game.board?.villages;
+    if (!villages) return;
+
+    for (const [vidStr, vil] of Object.entries(villages)) {
+      const v = game.board.vertices[Number(vidStr)];
+      if (!v || !vil) continue;
+      const depleted = (vil.cloth_left || 0) <= 0;
+      const isRed = vil.number === 6 || vil.number === 8;
+
+      const g = el("g", { class: "cloth-village-badge", "pointer-events": "none" }, layer);
+      el("circle", {
+        cx: v.x.toFixed(4),
+        cy: v.y.toFixed(4),
+        r: "0.24",
+        fill: depleted ? "#94a3b8" : "#fdf3d0",
+        stroke: depleted ? "#475569" : "#9a3412",
+        "stroke-width": "0.036",
+      }, g);
+      el("text", {
+        x: v.x.toFixed(4),
+        y: (v.y + 0.065).toFixed(4),
+        "text-anchor": "middle",
+        fill: depleted ? "#f1f5f9" : (isRed ? "#b91c1c" : "#1e293b"),
+        "font-size": "0.21",
+        "font-weight": "800",
+      }, g, String(vil.number));
+
+      // Cloth remaining pill below vertex
+      el("rect", {
+        x: (v.x - 0.24).toFixed(4),
+        y: (v.y + 0.20).toFixed(4),
+        width: "0.48",
+        height: "0.21",
+        rx: "0.09",
+        fill: depleted ? "#64748b" : "#9a3412",
+        stroke: "#fef3c7",
+        "stroke-width": "0.02",
+      }, g);
+      el("text", {
+        x: v.x.toFixed(4),
+        y: (v.y + 0.345).toFixed(4),
+        "text-anchor": "middle",
+        fill: "#fffbeb",
+        "font-size": "0.135",
+        "font-weight": "700",
+      }, g, depleted ? "售罄" : `布×${vil.cloth_left}`);
+    }
+  }
+
+  _renderPirateTrack(game) {
+    const layer = this.layers.pirateTrack;
+    if (!layer) return;
+    layer.replaceChildren();
+    const track = game.board?.pirate_track;
+    if (!Array.isArray(track) || track.length < 2) return;
+    const pts = track.map((tid) => game.board.tiles[tid]).filter(Boolean);
+    if (pts.length < 2) return;
+    const d = pts.map((t, i) => `${i === 0 ? "M" : "L"} ${t.x.toFixed(4)} ${t.y.toFixed(4)}`).join(" ") + " Z";
+    el("path", {
+      d,
+      fill: "none",
+      stroke: "rgba(250, 204, 21, 0.55)",
+      "stroke-width": "0.065",
+      "stroke-dasharray": "0.16 0.12",
+      "stroke-linecap": "round",
+      "pointer-events": "none",
+    }, layer);
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const deg = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+      el("polygon", {
+        points: "0.09,0 -0.06,-0.055 -0.06,0.055",
+        fill: "#fde047",
+        opacity: "0.85",
+        transform: `translate(${mx.toFixed(4)}, ${my.toFixed(4)}) rotate(${deg.toFixed(1)})`,
+        "pointer-events": "none",
+      }, layer);
+    }
+  }
+
+  _renderFortresses(game) {
+    const layer = this.layers.fortresses;
+    if (!layer) return;
+    layer.replaceChildren();
+    const forts = game.fortresses || game.board?.pirate_fortresses;
+    if (!forts) return;
+    for (const [vidStr, fort] of Object.entries(forts)) {
+      if (!fort || fort.conquered) continue;
+      const v = game.board.vertices[Number(vidStr)];
+      if (!v) continue;
+      const color = PLAYER_COLORS[fort.color] || "#dc2626";
+      const g = el("g", { class: "pirate-fortress-badge", "pointer-events": "none" }, layer);
+      el("circle", {
+        cx: v.x.toFixed(4),
+        cy: v.y.toFixed(4),
+        r: "0.26",
+        fill: "#1e1b4b",
+        stroke: color,
+        "stroke-width": "0.055",
+      }, g);
+      el("text", {
+        x: v.x.toFixed(4),
+        y: (v.y + 0.075).toFixed(4),
+        "text-anchor": "middle",
+        fill: "#fef08a",
+        "font-size": "0.22",
+      }, g, "🏴‍☠️");
+      el("rect", {
+        x: (v.x - 0.24).toFixed(4),
+        y: (v.y + 0.21).toFixed(4),
+        width: "0.48",
+        height: "0.21",
+        rx: "0.09",
+        fill: color,
+        stroke: "#fffbeb",
+        "stroke-width": "0.022",
+      }, g);
+      el("text", {
+        x: v.x.toFixed(4),
+        y: (v.y + 0.355).toFixed(4),
+        "text-anchor": "middle",
+        fill: "#ffffff",
+        "font-size": "0.135",
+        "font-weight": "800",
+      }, g, `🛡×${fort.layers}`);
+    }
+  }
+
+  _renderWondersMarkers(game) {
+    const layer = this.layers.wondersMarkers;
+    if (!layer) return;
+    layer.replaceChildren();
+    if (game.config?.mode !== "seafarers_wonders") return;
+    // Static wasteland crack markers on wasteland tiles
+    for (const tile of (game.board?.tiles || [])) {
+      if (!tile.is_wasteland) continue;
+      const g = el("g", { "pointer-events": "none", opacity: "0.75" }, layer);
+      el("path", {
+        d: `M ${(tile.x - 0.35).toFixed(3)} ${(tile.y - 0.15).toFixed(3)} L ${(tile.x - 0.08).toFixed(3)} ${(tile.y + 0.02).toFixed(3)} L ${(tile.x + 0.12).toFixed(3)} ${(tile.y - 0.12).toFixed(3)} L ${(tile.x + 0.34).toFixed(3)} ${(tile.y + 0.14).toFixed(3)}`,
+        fill: "none",
+        stroke: "#57534e",
+        "stroke-width": "0.045",
+        "stroke-linecap": "round",
+      }, g);
+      el("text", {
+        x: tile.x.toFixed(4),
+        y: (tile.y + 0.34).toFixed(4),
+        "text-anchor": "middle",
+        fill: "#44403c",
+        "font-size": "0.16",
+        "font-weight": "700",
+      }, g, "荒地");
+    }
+    // Static golden strait bridge markers on strait vertices
+    for (const vid of (game.board?.strait_vertices || [])) {
+      const v = game.board.vertices[vid];
+      if (!v) continue;
+      el("circle", {
+        cx: v.x.toFixed(4),
+        cy: v.y.toFixed(4),
+        r: "0.11",
+        fill: "rgba(250, 204, 21, 0.35)",
+        stroke: "#ca8a04",
+        "stroke-width": "0.03",
+        "pointer-events": "none",
+      }, layer);
+    }
   }
 }

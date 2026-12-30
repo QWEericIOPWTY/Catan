@@ -38,12 +38,27 @@ def _owned_resources_from_board(game: CatanGame, player_id: str) -> Set[str]:
     return owned
 
 
-def _vertex_outer_islands(game: CatanGame, vid: int) -> Set[int]:
-    return {
-        game.board.tiles[tid].island_id
-        for tid in game.board.vertices[vid].tile_ids
-        if game.board.tiles[tid].island_id is not None and game.board.tiles[tid].island_id >= 1
-    }
+def _vertex_bonus_islands(game: CatanGame, player_id: str, vid: int) -> Set[int]:
+    """Return uncollected bonus-VP island_ids adjacent to vertex vid for player_id."""
+    p = game.players[player_id]
+    mode = game.config.mode
+    if mode == "seafarers_four_islands":
+        cands = {
+            game.board.tiles[tid].island_id
+            for tid in game.board.vertices[vid].tile_ids
+            if game.board.tiles[tid].island_id is not None
+            and game.board.tiles[tid].island_id not in p.starting_island_ids
+        }
+        return cands - p.island_bonus_ids
+    if mode in ("seafarers_shores", "seafarers_desert"):
+        cands = {
+            game.board.tiles[tid].island_id
+            for tid in game.board.vertices[vid].tile_ids
+            if game.board.tiles[tid].island_id is not None
+            and game.board.tiles[tid].island_id >= 1
+        }
+        return cands - p.island_bonus_ids
+    return set()
 
 
 def _score_settlement_vertex(game: CatanGame, player_id: str, vid: int, setup: bool) -> float:
@@ -67,10 +82,7 @@ def _score_settlement_vertex(game: CatanGame, player_id: str, vid: int, setup: b
 
     if game.config.is_seafarers:
         score += gold_pips * 1.2
-        if (
-            not setup
-            and bool(_vertex_outer_islands(game, vid) - game.players[player_id].island_bonus_ids)
-        ):
+        if not setup and bool(_vertex_bonus_islands(game, player_id, vid)):
             # +2 VP first-landing island bonus is a top priority
             score += 14.0
         elif setup:
@@ -105,12 +117,22 @@ def _score_road_edge(game: CatanGame, player_id: str, eid: int, chase_lr: bool =
     for vid in new_verts:
         # Reward edges reaching a NEW open buildable settlement spot
         if game._distance_rule_ok(vid):
-            best = max(best, _score_settlement_vertex(game, player_id, vid, setup=False) + 4.0)
+            s = _score_settlement_vertex(game, player_id, vid, setup=False) + 4.0
+            if bool(_vertex_bonus_islands(game, player_id, vid)):
+                s += 8.0
+            best = max(best, s)
         else:
             # Look 1 hop further from the newly reached endpoint
             for nvid in game.board.vertices[vid].neighbor_vertex_ids:
                 if nvid not in own_verts and game._distance_rule_ok(nvid):
-                    best = max(best, _score_settlement_vertex(game, player_id, nvid, setup=False) * 0.65)
+                    ns = _score_settlement_vertex(game, player_id, nvid, setup=False) * 0.65
+                    if bool(_vertex_bonus_islands(game, player_id, nvid)):
+                        ns += 5.0
+                    best = max(best, ns)
+        # In Through the Desert, reward pushing land roads across desert tiles toward unclaimed NW strip
+        if game.config.mode == "seafarers_desert" and 1 not in p.island_bonus_ids:
+            if any(game.board.tiles[tid].terrain == "desert" for tid in game.board.vertices[vid].tile_ids):
+                best = max(best, 5.5)
 
     if not new_verts:
         # Both endpoints already in network: penalize redundant loop unless it grows Longest Road
@@ -144,6 +166,29 @@ def _score_ship_edge(game: CatanGame, player_id: str, eid: int) -> float:
 
     touches_fog = any(game.board.tiles[tid].terrain == "fog" for tid in edge.tile_ids)
     best = 9.0 if touches_fog else 0.0
+    if game.config.mode == "seafarers_tribe":
+        gift = game.board.tribe_gifts.get(eid)
+        if gift is not None and gift.get("claimed_by") is None:
+            gkind = gift.get("kind")
+            best = max(best, 16.0 if gkind == "vp" else (14.0 if gkind == "harbor" else 13.0))
+    elif game.config.mode == "seafarers_cloth":
+        for vid in edge.vertex_ids:
+            vil = game.board.villages.get(vid)
+            if vil is not None and player_id not in vil["connected_players"] and vil["cloth_left"] > 0:
+                best = max(best, 15.0 + NUMBER_PIPS.get(vil["number"], 0) * 1.2)
+    elif game.config.mode == "seafarers_pirates" and not game.players[player_id].conquered_fortress:
+        fort = game._own_fortress(player_id)
+        if fort is not None:
+            f_vid = int(fort["vertex_id"])
+            dist = game._bfs_vertex_distances([f_vid])
+            min_d = min(dist.get(v, 50) for v in edge.vertex_ids)
+            best = max(best, max(0.0, 20.0 - min_d * 2.5))
+            if f_vid in edge.vertex_ids:
+                best = max(best, 26.0)
+    elif game.config.mode == "seafarers_wonders":
+        for vid in edge.vertex_ids:
+            if vid in game.board.strait_vertices:
+                best = max(best, 11.0)
 
     for vid in edge.vertex_ids:
         v = game.board.vertices[vid]
@@ -151,7 +196,7 @@ def _score_ship_edge(game: CatanGame, player_id: str, eid: int) -> float:
             best = max(best, 8.5)
         if game._distance_rule_ok(vid):
             s = _score_settlement_vertex(game, player_id, vid, setup=False) + 4.0
-            if bool(_vertex_outer_islands(game, vid) - p.island_bonus_ids):
+            if bool(_vertex_bonus_islands(game, player_id, vid)):
                 s += 12.0
             best = max(best, s)
         else:
@@ -161,7 +206,7 @@ def _score_ship_edge(game: CatanGame, player_id: str, eid: int) -> float:
                     best = max(best, 5.0)
                 if game._distance_rule_ok(nvid):
                     ns = _score_settlement_vertex(game, player_id, nvid, setup=False) * 0.65
-                    if bool(_vertex_outer_islands(game, nvid) - p.island_bonus_ids):
+                    if bool(_vertex_bonus_islands(game, player_id, nvid)):
                         ns += 6.0
                     best = max(best, ns)
 
@@ -518,6 +563,28 @@ def run_ai_step(game: CatanGame, ai_ids: Set[str], now_ts: float) -> bool:
 
     p = game.players[active_id]
 
+    # 2b. Forgotten Tribe harbor placement
+    if game.phase == Phase.PLACE_HARBOR:
+        edges = game.legal_harbor_placement_edges(active_id)
+        if edges:
+            ptype = game.pending_harbor_type or "3:1"
+            def _harbor_score(eid: int) -> float:
+                sc = 0.0
+                for vid in game.board.edges[eid].vertex_ids:
+                    b = game.buildings.get(vid)
+                    if b and b[0] == active_id:
+                        sc += 4.0 if b[1] == "city" else 2.0
+                    for tid in game.board.vertices[vid].tile_ids:
+                        t = game.board.tiles[tid]
+                        if t.number:
+                            tp = NUMBER_PIPS.get(t.number, 0)
+                            sc += tp * (1.8 if t.resource == ptype else 0.4)
+                return sc
+            best_e = max(edges, key=_harbor_score)
+            game.place_tribe_harbor(active_id, best_e)
+            return True
+        return False
+
     # 3. Setup snake draft
     if game.phase in (Phase.SETUP_ROUND_1_SETTLEMENT, Phase.SETUP_ROUND_2_SETTLEMENT):
         legal = game.legal_settlement_vertices(active_id, setup=True)
@@ -616,9 +683,17 @@ def run_ai_step(game: CatanGame, ai_ids: Set[str], now_ts: float) -> bool:
             return True
         return False
 
-    # 7. MAIN phase: dev cards -> builds -> smart bank trade -> end turn (V1: no active move_ship)
+    # 7. MAIN phase: dev cards -> scenario actions -> builds -> smart bank trade -> end turn
     if game.phase == Phase.MAIN:
         if not game.dev_card_played_this_turn:
+            # Pirate Islands: upgrade regular ship into warship ASAP
+            if (
+                game.config.mode == "seafarers_pirates"
+                and "knight" in p.dev_cards
+                and game._closest_regular_ship_to_home(active_id) is not None
+            ):
+                game.play_dev_card(active_id, "knight")
+                return True
             has_raider_move = bool(game.legal_robber_tiles(active_id)) or (
                 game.config.is_seafarers and bool(game.legal_pirate_tiles(active_id))
             )
@@ -680,6 +755,17 @@ def run_ai_step(game: CatanGame, ai_ids: Set[str], now_ts: float) -> bool:
                 if need_army or upgrades_robber:
                     game.play_dev_card(active_id, "knight")
                     return True
+
+        # PR 3 scenario actions: attack pirate fortress / build wonder
+        if game.config.mode == "seafarers_pirates" and game.can_attack_fortress(active_id):
+            if game._player_warship_count(active_id) >= 2:
+                game.attack_fortress(active_id)
+                return True
+        if game.config.mode == "seafarers_wonders":
+            buildable_wonders = game.legal_buildable_wonders(active_id)
+            if buildable_wonders:
+                game.build_wonder(active_id, buildable_wonders[0])
+                return True
 
         # Build priority 1: Upgrade to City
         city_verts = game.legal_city_vertices(active_id)

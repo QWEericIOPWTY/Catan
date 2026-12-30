@@ -7,7 +7,7 @@ from enum import Enum
 import random
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from .board import Board, RESOURCES
+from .board import Board, Port, RESOURCES
 from .longest_road import is_ship_closed, update_longest_road_holder
 
 
@@ -25,6 +25,7 @@ class Phase(str, Enum):
     ROBBER_MOVE = "ROBBER_MOVE"
     ROBBER_STEAL = "ROBBER_STEAL"
     GOLD_PICK = "GOLD_PICK"
+    PLACE_HARBOR = "PLACE_HARBOR"
     ROAD_BUILDING = "ROAD_BUILDING"
     MAIN = "MAIN"
     GAME_OVER = "GAME_OVER"
@@ -56,11 +57,47 @@ BUILD_COSTS: Dict[str, Dict[str, int]] = {
 
 DEFAULT_PLAYER_COLORS: Tuple[str, ...] = ("red", "blue", "green", "purple")
 
+WONDERS_CATALOG: Dict[str, Dict[str, object]] = {
+    "great_bridge": {
+        "id": "great_bridge",
+        "name": "跨海大桥",
+        "cost": {"wood": 3, "wheat": 1, "sheep": 1},
+        "prereq": "海峡沿岸建有定居点或城市",
+    },
+    "great_wall": {
+        "id": "great_wall",
+        "name": "卡坦长城",
+        "cost": {"brick": 3, "wood": 1, "wheat": 1},
+        "prereq": "荒地边缘建有定居点或城市",
+    },
+    "monument": {
+        "id": "monument",
+        "name": "航海纪念碑",
+        "cost": {"wheat": 3, "ore": 2},
+        "prereq": "港口顶点建有城市且最长商路 ≥ 5",
+    },
+    "cathedral": {
+        "id": "cathedral",
+        "name": "大教堂",
+        "cost": {"brick": 1, "wood": 1, "ore": 3},
+        "prereq": "至少 1 座城市且总分 ≥ 6",
+    },
+    "theater": {
+        "id": "theater",
+        "name": "大剧院",
+        "cost": {"brick": 1, "wood": 1, "sheep": 3},
+        "prereq": "至少 2 座城市",
+    },
+}
+
 
 @dataclass
 class GameConfig:
-    mode: str = "standard"  # "standard", "1v1_fast", "seafarers_shores", "seafarers_fog"
+    mode: str = "standard"  # "standard", "1v1_fast", "seafarers_shores", "seafarers_fog", "seafarers_four_islands", "seafarers_desert", "seafarers_tribe", "seafarers_cloth", "seafarers_pirates", "seafarers_wonders"
     victory_points: int = 10
+    use_longest_road: bool = True
+    use_largest_army: bool = True
+    use_robber: bool = True
     board_type: str = "random"  # "random" or "beginner"
     balanced_dice: bool = False
     friendly_robber: bool = False
@@ -109,6 +146,74 @@ class GameConfig:
             base = dict(
                 mode="seafarers_fog",
                 victory_points=12,
+                board_type="random",
+                balanced_dice=False,
+                friendly_robber=False,
+                infinite_bank=False,
+                discard_limit=7,
+            )
+        elif mode == "seafarers_four_islands":
+            base = dict(
+                mode="seafarers_four_islands",
+                victory_points=13,
+                board_type="random",
+                balanced_dice=False,
+                friendly_robber=False,
+                infinite_bank=False,
+                discard_limit=7,
+            )
+        elif mode == "seafarers_desert":
+            base = dict(
+                mode="seafarers_desert",
+                victory_points=12,
+                board_type="random",
+                balanced_dice=False,
+                friendly_robber=False,
+                infinite_bank=False,
+                discard_limit=7,
+            )
+        elif mode == "seafarers_tribe":
+            base = dict(
+                mode="seafarers_tribe",
+                victory_points=13,
+                use_longest_road=True,
+                board_type="random",
+                balanced_dice=False,
+                friendly_robber=False,
+                infinite_bank=False,
+                discard_limit=7,
+            )
+        elif mode == "seafarers_cloth":
+            base = dict(
+                mode="seafarers_cloth",
+                victory_points=14,
+                use_longest_road=False,
+                board_type="random",
+                balanced_dice=False,
+                friendly_robber=False,
+                infinite_bank=False,
+                discard_limit=7,
+            )
+        elif mode == "seafarers_pirates":
+            base = dict(
+                mode="seafarers_pirates",
+                victory_points=10,
+                use_longest_road=False,
+                use_largest_army=False,
+                use_robber=False,
+                board_type="random",
+                balanced_dice=False,
+                friendly_robber=False,
+                infinite_bank=False,
+                discard_limit=7,
+            )
+        elif mode == "seafarers_wonders":
+            base = dict(
+                mode="seafarers_wonders",
+                victory_points=10,
+                use_longest_road=True,
+                use_largest_army=True,
+                use_robber=True,
                 board_type="random",
                 balanced_dice=False,
                 friendly_robber=False,
@@ -173,8 +278,13 @@ class PlayerState:
     settlements_left: int = 5
     cities_left: int = 4
     longest_road_length: int = 0
+    starting_island_ids: Set[int] = field(default_factory=set)
     island_bonus_ids: Set[int] = field(default_factory=set)
     bonus_vp: int = 0
+    cloth: int = 0
+    conquered_fortress: bool = False
+    wonder_id: Optional[str] = None
+    wonder_level: int = 0
     trade_muted_this_turn: bool = False
 
     @property
@@ -241,6 +351,21 @@ class CatanGame:
         self._fog_terrain_deck: List[str] = []
         self._fog_number_deck: List[int] = []
 
+        self.player_order: List[str] = [pid for pid, _ in players]
+        self.players: Dict[str, PlayerState] = {}
+        color_map = player_colors or {}
+        player_specs: List[Tuple[str, str]] = []
+        for idx, (pid, name) in enumerate(players):
+            if pid in self.players:
+                raise GameError(f"Duplicate player_id: {pid}")
+            chosen_color = color_map.get(pid) or DEFAULT_PLAYER_COLORS[idx % len(DEFAULT_PLAYER_COLORS)]
+            self.players[pid] = PlayerState(
+                player_id=pid,
+                name=name,
+                color=chosen_color,
+            )
+            player_specs.append((pid, chosen_color))
+
         if board is not None:
             self.board = board
         elif self.config.mode == "seafarers_shores":
@@ -251,23 +376,22 @@ class CatanGame:
                 self._fog_terrain_deck,
                 self._fog_number_deck,
             ) = Board.generate_seafarers_fog(self.rng)
+        elif self.config.mode == "seafarers_four_islands":
+            self.board = Board.generate_seafarers_four_islands(self.rng)
+        elif self.config.mode == "seafarers_desert":
+            self.board = Board.generate_seafarers_desert(self.rng)
+        elif self.config.mode == "seafarers_tribe":
+            self.board = Board.generate_seafarers_tribe(self.rng)
+        elif self.config.mode == "seafarers_cloth":
+            self.board = Board.generate_seafarers_cloth(self.rng)
+        elif self.config.mode == "seafarers_pirates":
+            self.board = Board.generate_seafarers_pirates(self.rng, player_specs)
+        elif self.config.mode == "seafarers_wonders":
+            self.board = Board.generate_seafarers_wonders(self.rng)
         elif self.config.board_type == "beginner":
             self.board = Board.generate_beginner()
         else:
             self.board = Board.generate_random(self.rng)
-
-        self.player_order: List[str] = [pid for pid, _ in players]
-        self.players: Dict[str, PlayerState] = {}
-        color_map = player_colors or {}
-        for idx, (pid, name) in enumerate(players):
-            if pid in self.players:
-                raise GameError(f"Duplicate player_id: {pid}")
-            chosen_color = color_map.get(pid) or DEFAULT_PLAYER_COLORS[idx % len(DEFAULT_PLAYER_COLORS)]
-            self.players[pid] = PlayerState(
-                player_id=pid,
-                name=name,
-                color=chosen_color,
-            )
 
         self.bank: Dict[str, int] = {r: 19 for r in RESOURCES}
         self.dev_deck: List[str] = []
@@ -281,11 +405,25 @@ class CatanGame:
         self.buildings: Dict[int, Tuple[str, str]] = {}
         self.roads: Dict[int, str] = {}
         self.ships: Dict[int, str] = {}
-        self.robber_tile_id: Optional[int] = self.board.default_robber_tile_id
+        self.robber_tile_id: Optional[int] = (
+            self.board.default_robber_tile_id if self.config.use_robber else None
+        )
         self.pirate_tile_id: Optional[int] = (
             self.board.default_pirate_tile_id if self.config.is_seafarers else None
         )
         self.active_raider: Optional[str] = None
+        self.warships: Set[int] = set()
+        self.fortress_attacked_this_turn: bool = False
+        self.pirate_track_index: int = (
+            self.board.pirate_track.index(self.pirate_tile_id)
+            if self.pirate_tile_id is not None and self.pirate_tile_id in self.board.pirate_track
+            else 0
+        )
+        self.wonders: Dict[str, Dict[str, object]] = (
+            {wid: {"owner_id": None, "level": 0} for wid in WONDERS_CATALOG}
+            if self.config.mode == "seafarers_wonders"
+            else {}
+        )
 
         # Special awards
         self.longest_road_holder: Optional[str] = None
@@ -307,6 +445,8 @@ class CatanGame:
         self.pending_discards: Dict[str, int] = {}
         self.pending_gold_picks: Dict[str, int] = {}
         self._phase_after_gold_pick: Phase = Phase.MAIN
+        self.pending_harbor_type: Optional[str] = None
+        self._phase_after_harbor: Phase = Phase.MAIN
         self.robber_return_phase: Phase = Phase.MAIN
         self.road_building_remaining: int = 0
         self.road_building_return_phase: Phase = Phase.MAIN
@@ -389,7 +529,7 @@ class CatanGame:
             raise GameError(f"Action not allowed in phase {self.phase.value} (expected: {allowed})")
 
     def public_vp(self, player_id: str) -> int:
-        vp = self.players[player_id].bonus_vp
+        vp = self.players[player_id].bonus_vp + (self.players[player_id].cloth // 2)
         for owner, btype in self.buildings.values():
             if owner == player_id:
                 vp += 2 if btype == "city" else 1
@@ -412,7 +552,8 @@ class CatanGame:
             lr_vp = 2 if self.longest_road_holder == pid else 0
             vp_cards = p.hidden_vp_cards
             bonus_vp = p.bonus_vp
-            total = settlements + cities * 2 + la_vp + lr_vp + vp_cards + bonus_vp
+            cloth_vp = p.cloth // 2
+            total = settlements + cities * 2 + la_vp + lr_vp + vp_cards + bonus_vp + cloth_vp
             rows.append(
                 {
                     "player_id": pid,
@@ -428,10 +569,12 @@ class CatanGame:
                     "longest_road_vp": lr_vp,
                     "vp_cards": vp_cards,
                     "bonus_vp": bonus_vp,
+                    "cloth": p.cloth,
+                    "cloth_vp": cloth_vp,
                     "total_vp": total,
                 }
             )
-        rows.sort(key=lambda r: (r["player_id"] == self.winner_id, r["total_vp"]), reverse=True)
+        rows.sort(key=lambda r: (r["player_id"] == self.winner_id, r["total_vp"], r["cloth"]), reverse=True)
         return rows
 
     def player_ports(self, player_id: str) -> Set[str]:
@@ -496,16 +639,33 @@ class CatanGame:
         for v in self.board.vertices:
             if not self._distance_rule_ok(v.id):
                 continue
-            if not self.board.is_land_vertex(v.id):
+            if not self.board.is_buildable_land_vertex(v.id):
                 continue
+            if self.config.mode == "seafarers_pirates":
+                fort = self.board.pirate_fortresses.get(v.id)
+                if fort is not None and not fort.get("conquered", False):
+                    continue
             if setup:
                 if self.config.is_seafarers:
-                    # Setup settlements must be on starting/main island (island_id == 0)
-                    if not any(
-                        self.board.tiles[tid].island_id == 0
-                        for tid in v.tile_ids
-                    ):
-                        continue
+                    if self.config.mode == "seafarers_four_islands":
+                        # Free setup on any of the 4 islands
+                        pass
+                    elif self.config.mode == "seafarers_desert":
+                        # Strictly forbid any vertex touching outer strip/islands (island_id >= 1)
+                        land_iids = [
+                            self.board.tiles[tid].island_id
+                            for tid in v.tile_ids
+                            if self.board.tiles[tid].island_id is not None
+                        ]
+                        if not land_iids or any(iid != 0 for iid in land_iids):
+                            continue
+                    else:
+                        # Setup settlements must be on starting/main island (island_id == 0)
+                        if not any(
+                            self.board.tiles[tid].island_id == 0
+                            for tid in v.tile_ids
+                        ):
+                            continue
                 legal.append(v.id)
             else:
                 if any(
@@ -592,8 +752,47 @@ class CatanGame:
                     connected = True
                     break
             if connected:
+                if (
+                    self.config.mode == "seafarers_pirates"
+                    and not self.players[player_id].conquered_fortress
+                    and not self._is_single_non_branching_lane(player_id, ships_map, edge.id)
+                ):
+                    continue
                 legal.append(edge.id)
         return legal
+
+    def _is_single_non_branching_lane(
+        self,
+        player_id: str,
+        ships_map: Dict[int, str],
+        candidate_edge_id: int,
+    ) -> bool:
+        """In The Pirate Islands, ships must form a single non-branching chain until fortress is conquered."""
+        own_edges = [eid for eid, owner in ships_map.items() if owner == player_id]
+        if not own_edges:
+            return True
+        all_edges = own_edges + [candidate_edge_id]
+        adj: Dict[int, List[int]] = {}
+        for eid in all_edges:
+            u, v = self.board.edges[eid].vertex_ids
+            adj.setdefault(u, []).append(v)
+            adj.setdefault(v, []).append(u)
+        # No branching (degree <= 2)
+        if any(len(nbrs) > 2 for nbrs in adj.values()):
+            return False
+        # Must be a single connected acyclic path (edges == vertices - 1 and 1 component)
+        if len(all_edges) != len(adj) - 1:
+            return False
+        start = next(iter(adj))
+        seen = {start}
+        stack = [start]
+        while stack:
+            cur = stack.pop()
+            for nb in adj[cur]:
+                if nb not in seen:
+                    seen.add(nb)
+                    stack.append(nb)
+        return len(seen) == len(adj)
 
     def legal_movable_ships(self, player_id: str) -> Dict[str, List[int]]:
         """Return {str(from_edge_id): [valid_to_edge_ids]} for player_id in MAIN phase."""
@@ -623,6 +822,8 @@ class CatanGame:
         movable: Dict[str, List[int]] = {}
         for eid in own_ship_edges:
             if eid in self.ships_built_this_turn:
+                continue
+            if eid in self.warships:
                 continue
             if eid in pirate_edges:
                 continue
@@ -665,6 +866,8 @@ class CatanGame:
 
     def legal_robber_tiles(self, active_player_id: str) -> List[int]:
         """Compute legal land robber destination tiles, honoring Friendly Robber & desertless fallback."""
+        if not self.config.use_robber:
+            return []
         candidates: List[int] = []
         for tile in self.board.tiles:
             if tile.is_fog or tile.terrain in ("sea", "fog"):
@@ -701,7 +904,7 @@ class CatanGame:
 
     def legal_pirate_tiles(self, active_player_id: str) -> List[int]:
         """Compute legal sea pirate destination tiles, honoring Friendly Robber."""
-        if not self.config.is_seafarers:
+        if not self.config.is_seafarers or self.config.mode == "seafarers_pirates":
             return []
         candidates: List[int] = []
         for tile in self.board.tiles:
@@ -733,6 +936,30 @@ class CatanGame:
                     candidates.append(tile.id)
         return candidates
 
+    def legal_harbor_placement_edges(self, player_id: str) -> List[int]:
+        """Return coastal main-island edges touching player_id's building with no existing port."""
+        if self.config.mode != "seafarers_tribe":
+            return []
+        legal: List[int] = []
+        for edge in self.board.edges:
+            if self.board.edge_kind(edge.id) != "coastal":
+                continue
+            if not any(
+                self.board.tiles[tid].island_id == 0 and self.board.tiles[tid].buildable
+                for tid in edge.tile_ids
+            ):
+                continue
+            v1, v2 = edge.vertex_ids
+            if self.board.vertices[v1].port_type is not None or self.board.vertices[v2].port_type is not None:
+                continue
+            if not (
+                self.buildings.get(v1, (None, None))[0] == player_id
+                or self.buildings.get(v2, (None, None))[0] == player_id
+            ):
+                continue
+            legal.append(edge.id)
+        return sorted(legal)
+
     def legal_steal_targets(
         self,
         active_player_id: str,
@@ -740,7 +967,13 @@ class CatanGame:
         raider: Optional[str] = None,
     ) -> List[str]:
         """Return legal steal victim IDs for either robber (adjacent buildings) or pirate (adjacent ships)."""
-        effective_raider = raider or self.active_raider or "robber"
+        effective_raider = raider or self.active_raider or ("seven" if not self.config.use_robber else "robber")
+        if effective_raider == "seven":
+            return sorted(
+                pid
+                for pid in self.player_order
+                if pid != active_player_id and self.players[pid].hand_size > 0
+            )
         if tile_id is None:
             tile_id = self.pirate_tile_id if effective_raider == "pirate" else self.robber_tile_id
         if tile_id is None:
@@ -753,7 +986,10 @@ class CatanGame:
                 owner = self.ships.get(eid)
                 if owner is None or owner == active_player_id:
                     continue
-                if self.players[owner].hand_size <= 0:
+                has_stealable = self.players[owner].hand_size > 0 or (
+                    self.config.mode == "seafarers_cloth" and self.players[owner].cloth > 0
+                )
+                if not has_stealable:
                     continue
                 if self.config.friendly_robber and self.public_vp(owner) < 3:
                     continue
@@ -777,6 +1013,8 @@ class CatanGame:
     # Special awards, Fog discovery, Gold pick & victory
     # ------------------------------------------------------------------
     def _recompute_longest_road(self) -> None:
+        if not self.config.use_longest_road:
+            return
         old_holder = self.longest_road_holder
         new_holder, new_len, lengths = update_longest_road_holder(
             self.board,
@@ -799,6 +1037,8 @@ class CatanGame:
             )
 
     def _recompute_largest_army(self, player_id: str) -> None:
+        if not self.config.use_largest_army:
+            return
         knights = self.players[player_id].knights_played
         if knights >= 3 and knights > self.largest_army_size:
             old_holder = self.largest_army_holder
@@ -823,7 +1063,20 @@ class CatanGame:
         ):
             return False
         pid = self.current_player_id
-        if self.total_vp(pid) >= self.config.victory_points:
+        won = False
+        if self.config.mode == "seafarers_pirates":
+            won = self.players[pid].conquered_fortress and self.total_vp(pid) >= self.config.victory_points
+        elif self.config.mode == "seafarers_wonders":
+            p_lv = self.players[pid].wonder_level
+            max_other_lv = max(
+                (self.players[oid].wonder_level for oid in self.player_order if oid != pid),
+                default=0,
+            )
+            won = p_lv >= 4 or (self.total_vp(pid) >= self.config.victory_points and p_lv > max_other_lv)
+        else:
+            won = self.total_vp(pid) >= self.config.victory_points
+
+        if won:
             self.winner_id = pid
             self.phase = Phase.GAME_OVER
             self._cancel_all_open_trades()
@@ -919,6 +1172,179 @@ class CatanGame:
             )
         return fog_gold_picks
 
+    def _check_tribe_gift_for_edge(self, player_id: str, edge_id: int) -> Optional[str]:
+        """Claim an unclaimed tribe gift on edge_id (Scenario 5). Returns pending port_type if harbor."""
+        if self.config.mode != "seafarers_tribe":
+            return None
+        gift = self.board.tribe_gifts.get(edge_id)
+        if gift is None or gift.get("claimed_by") is not None:
+            return None
+        gift["claimed_by"] = player_id
+        kind = gift["kind"]
+        if kind == "vp":
+            vp = int(gift.get("vp", 1))
+            self.players[player_id].bonus_vp += vp
+            self._log("tribe_gift_claimed", player_id=player_id, edge_id=edge_id, kind="vp", vp=vp)
+            return None
+        if kind == "dev_card":
+            if self.dev_deck:
+                card = self.dev_deck.pop()
+                self.players[player_id].new_dev_cards.append(card)
+                self._log(
+                    "tribe_gift_claimed",
+                    player_id=player_id,
+                    edge_id=edge_id,
+                    kind="dev_card",
+                    card_drawn=True,
+                )
+            else:
+                self._log(
+                    "tribe_gift_claimed",
+                    player_id=player_id,
+                    edge_id=edge_id,
+                    kind="dev_card",
+                    card_drawn=False,
+                )
+            return None
+        if kind == "harbor":
+            port_type = str(gift["port_type"])
+            self._log(
+                "tribe_gift_claimed",
+                player_id=player_id,
+                edge_id=edge_id,
+                kind="harbor",
+                port_type=port_type,
+            )
+            return port_type
+        return None
+
+    def _check_cloth_depletion_victory(self) -> bool:
+        """Scenario 6 depletion endgame: <= 3 native villages with cloth remaining ends game immediately."""
+        if self.config.mode != "seafarers_cloth" or self.phase == Phase.GAME_OVER:
+            return False
+        remaining = sum(1 for v in self.board.villages.values() if v["cloth_left"] > 0)
+        if remaining > 3:
+            return False
+        ranked = sorted(
+            self.player_order,
+            key=lambda pid: (
+                self.total_vp(pid),
+                self.players[pid].cloth,
+                pid == self.current_player_id,
+            ),
+            reverse=True,
+        )
+        winner_id = ranked[0]
+        self.winner_id = winner_id
+        self.phase = Phase.GAME_OVER
+        self._cancel_all_open_trades()
+        self._log(
+            "game_over",
+            winner_id=winner_id,
+            total_vp=self.total_vp(winner_id),
+            reason="cloth_depleted",
+        )
+        return True
+
+    def _check_cloth_village_connection(self, player_id: str, edge_id: int) -> bool:
+        """Scenario 6: first ship reaching a native village grants 1 cloth. Returns True if game ended."""
+        if self.config.mode != "seafarers_cloth":
+            return False
+        for vid in self.board.edges[edge_id].vertex_ids:
+            village = self.board.villages.get(vid)
+            if village is None:
+                continue
+            if player_id not in village["connected_players"]:
+                village["connected_players"].append(player_id)
+                if village["cloth_left"] > 0:
+                    village["cloth_left"] -= 1
+                    self.players[player_id].cloth += 1
+                    self._log(
+                        "cloth_collected",
+                        player_id=player_id,
+                        vertex_id=vid,
+                        amount=1,
+                        reason="connect",
+                        cloth_left=village["cloth_left"],
+                    )
+                    if self._check_cloth_depletion_victory():
+                        return True
+        return False
+
+    def _distribute_cloth_production(self, number: int) -> bool:
+        """Scenario 6: distribute cloth on matching dice rolls clockwise from active player."""
+        if self.config.mode != "seafarers_cloth":
+            return False
+        n_players = len(self.player_order)
+        ordered_pids = [
+            self.player_order[(self.current_player_index + offset) % n_players]
+            for offset in range(n_players)
+        ]
+        for vid in sorted(self.board.villages.keys()):
+            village = self.board.villages[vid]
+            if village["number"] != number or village["cloth_left"] <= 0:
+                continue
+            connected = set(village["connected_players"])
+            for pid in ordered_pids:
+                if pid not in connected:
+                    continue
+                if village["cloth_left"] <= 0:
+                    break
+                village["cloth_left"] -= 1
+                self.players[pid].cloth += 1
+                self._log(
+                    "cloth_collected",
+                    player_id=pid,
+                    vertex_id=vid,
+                    amount=1,
+                    reason="dice",
+                    number=number,
+                    cloth_left=village["cloth_left"],
+                )
+            if village["cloth_left"] == 0:
+                if self._check_cloth_depletion_victory():
+                    return True
+        return self._check_active_victory()
+
+    def place_tribe_harbor(self, player_id: str, edge_id: int) -> None:
+        """Place a claimed Forgotten Tribe harbor onto a legal main-island coastal edge."""
+        self._require_active(player_id)
+        self._require_phase(Phase.PLACE_HARBOR)
+        if not self.pending_harbor_type:
+            raise GameError("No pending harbor to place")
+        legal = self.legal_harbor_placement_edges(player_id)
+        if edge_id not in legal:
+            raise GameError(f"Illegal harbor placement edge: {edge_id}")
+
+        port_type = self.pending_harbor_type
+        v1, v2 = self.board.edges[edge_id].vertex_ids
+        self.board.vertices[v1].port_type = port_type
+        self.board.vertices[v2].port_type = port_type
+        edge_obj = self.board.edges[edge_id]
+        sea_tid = next((tid for tid in edge_obj.tile_ids if self.board.tiles[tid].terrain == "sea"), None)
+        if sea_tid is not None:
+            px, py = self.board.tiles[sea_tid].x, self.board.tiles[sea_tid].y
+        else:
+            px = (self.board.vertices[v1].x + self.board.vertices[v2].x) / 2
+            py = (self.board.vertices[v1].y + self.board.vertices[v2].y) / 2
+        self.board.ports.append(
+            {"edge_id": edge_id, "vertex_ids": [v1, v2], "port_type": port_type, "x": round(px, 4), "y": round(py, 4)}
+        )
+        self._log("tribe_harbor_placed", player_id=player_id, edge_id=edge_id, port_type=port_type)
+        self.pending_harbor_type = None
+
+        next_phase = self._phase_after_harbor
+        self._phase_after_harbor = Phase.MAIN
+        if next_phase == Phase.ROAD_BUILDING:
+            can_continue = self.road_building_remaining > 0 and (
+                bool(self.legal_road_edges(player_id))
+                or (self.config.is_seafarers and bool(self.legal_ship_edges(player_id)))
+            )
+            if not can_continue:
+                self.road_building_remaining = 0
+                next_phase = self.road_building_return_phase
+        self.phase = next_phase
+
     def _finalize_edge_placement(
         self,
         player_id: str,
@@ -926,9 +1352,12 @@ class CatanGame:
         in_road_building: bool = False,
     ) -> None:
         """Enforce strict post-placement sequence:
-        1) Fog discovery -> 2) Recompute longest route -> 3) Victory check -> 4) GOLD_PICK or next phase.
+        1) Fog/Tribe/Cloth -> 2) Recompute longest route -> 3) Victory check -> 4) PLACE_HARBOR / GOLD_PICK / next phase.
         """
         fog_gold = self._reveal_fog_for_edge(player_id, edge_id)
+        pending_harbor = self._check_tribe_gift_for_edge(player_id, edge_id)
+        if self._check_cloth_village_connection(player_id, edge_id):
+            return
         self._recompute_longest_road()
         if self._check_active_victory():
             return
@@ -945,6 +1374,14 @@ class CatanGame:
                 next_phase = self.road_building_return_phase
         else:
             next_phase = Phase.MAIN
+
+        if pending_harbor is not None:
+            if self.legal_harbor_placement_edges(player_id):
+                self.pending_harbor_type = pending_harbor
+                self._phase_after_harbor = next_phase
+                self.phase = Phase.PLACE_HARBOR
+                return
+            self._log("tribe_harbor_forfeited", player_id=player_id, port_type=pending_harbor)
 
         if fog_gold > 0:
             self._enter_gold_pick({player_id: fog_gold}, next_phase)
@@ -965,6 +1402,10 @@ class CatanGame:
         player = self.players[player_id]
         self.buildings[vertex_id] = (player_id, "settlement")
         player.settlements_left -= 1
+        for tid in self.board.vertices[vertex_id].tile_ids:
+            iid = self.board.tiles[tid].island_id
+            if iid is not None:
+                player.starting_island_ids.add(iid)
         self.setup_last_settlement_vertex = vertex_id
         self._log("setup_settlement", player_id=player_id, vertex_id=vertex_id)
 
@@ -1049,10 +1490,16 @@ class CatanGame:
         total = d1 + d2
         self._log("dice_rolled", player_id=player_id, dice=[d1, d2], total=total)
 
+        if self.config.mode == "seafarers_pirates" and self.board.pirate_track:
+            self._advance_pirate_fleet(min(d1, d2))
+
         if total == 7:
             self._handle_seven_rolled()
         else:
             self._distribute_production(total)
+            if self.config.mode == "seafarers_cloth":
+                if self._distribute_cloth_production(total):
+                    return d1, d2
             gold_owed = self._collect_gold_owed(total)
             if gold_owed:
                 self._enter_gold_pick(gold_owed, Phase.MAIN)
@@ -1172,6 +1619,21 @@ class CatanGame:
     def _enter_robber_move(self, return_phase: Phase) -> None:
         self.robber_return_phase = return_phase
         self.active_raider = None
+        if self.config.mode == "seafarers_pirates" and not self.config.use_robber:
+            self.active_raider = "seven"
+            targets = self.legal_steal_targets(self.current_player_id, raider="seven")
+            if not targets:
+                self.active_raider = None
+                self.phase = return_phase
+                return
+            if len(targets) == 1:
+                self._execute_steal(self.current_player_id, targets[0])
+                self.active_raider = None
+                if not self._check_active_victory():
+                    self.phase = return_phase
+                return
+            self.phase = Phase.ROBBER_STEAL
+            return
         legal_r = self.legal_robber_tiles(self.current_player_id)
         legal_p = self.legal_pirate_tiles(self.current_player_id)
         if not legal_r and not legal_p:
@@ -1226,7 +1688,8 @@ class CatanGame:
         if len(targets) == 1:
             stolen = self._execute_steal(player_id, targets[0])
             self.active_raider = None
-            self.phase = self.robber_return_phase
+            if not self._check_active_victory():
+                self.phase = self.robber_return_phase
             return stolen
 
         self.phase = Phase.ROBBER_STEAL
@@ -1240,7 +1703,8 @@ class CatanGame:
             raise GameError(f"Illegal steal target: {target_id}")
         stolen = self._execute_steal(player_id, target_id)
         self.active_raider = None
-        self.phase = self.robber_return_phase
+        if not self._check_active_victory():
+            self.phase = self.robber_return_phase
         return stolen
 
     def _execute_steal(self, thief_id: str, victim_id: str) -> str:
@@ -1248,12 +1712,24 @@ class CatanGame:
         pool: List[str] = []
         for res, count in victim.resources.items():
             pool.extend([res] * count)
+        if self.active_raider == "pirate" and self.config.mode == "seafarers_cloth" and victim.cloth > 0:
+            pool.extend(["__cloth__"] * victim.cloth)
         if not pool:
             raise GameError("Target has no resources to steal")
         chosen = self.rng.choice(pool)
+        if chosen == "__cloth__":
+            victim.cloth -= 1
+            self.players[thief_id].cloth += 1
+            self._log("pirate_stole_cloth", thief_id=thief_id, victim_id=victim_id)
+            return "cloth"
         victim.resources[chosen] -= 1
         self.players[thief_id].resources[chosen] += 1
-        event_name = "pirate_stole" if self.active_raider == "pirate" else "robber_stole"
+        if self.active_raider == "seven":
+            event_name = "seven_stole"
+        elif self.active_raider == "pirate":
+            event_name = "pirate_stole"
+        else:
+            event_name = "robber_stole"
         self._log(event_name, thief_id=thief_id, victim_id=victim_id)
         return chosen
 
@@ -1321,8 +1797,8 @@ class CatanGame:
         self.buildings[vertex_id] = (player_id, "settlement")
         player.settlements_left -= 1
 
-        # Heading for New Shores: +2 permanent public VP on first settlement per outer island
-        if self.config.mode == "seafarers_shores":
+        # First-landing +2 permanent public VP bonuses
+        if self.config.mode in ("seafarers_shores", "seafarers_desert"):
             outer_ids = sorted(
                 {
                     self.board.tiles[tid].island_id
@@ -1336,6 +1812,34 @@ class CatanGame:
                     player.island_bonus_ids.add(iid)
                     player.bonus_vp += 2
                     self._log("island_bonus_earned", player_id=player_id, island_id=iid, vp=2)
+        elif self.config.mode == "seafarers_four_islands":
+            target_ids = sorted(
+                {
+                    self.board.tiles[tid].island_id
+                    for tid in self.board.vertices[vertex_id].tile_ids
+                    if self.board.tiles[tid].island_id is not None
+                    and self.board.tiles[tid].island_id not in player.starting_island_ids
+                }
+            )
+            for iid in target_ids:
+                if iid not in player.island_bonus_ids:
+                    player.island_bonus_ids.add(iid)
+                    player.bonus_vp += 2
+                    self._log("island_bonus_earned", player_id=player_id, island_id=iid, vp=2)
+        elif self.config.mode == "seafarers_wonders":
+            target_ids = sorted(
+                {
+                    self.board.tiles[tid].island_id
+                    for tid in self.board.vertices[vertex_id].tile_ids
+                    if self.board.tiles[tid].island_id is not None
+                    and self.board.tiles[tid].island_id in (1, 2)
+                }
+            )
+            for iid in target_ids:
+                if iid not in player.island_bonus_ids:
+                    player.island_bonus_ids.add(iid)
+                    player.bonus_vp += 1
+                    self._log("island_bonus_earned", player_id=player_id, island_id=iid, vp=1)
 
         self._recompute_longest_road()
         self._log("built_settlement", player_id=player_id, vertex_id=vertex_id)
@@ -1390,6 +1894,21 @@ class CatanGame:
         return_phase = self.phase
 
         if card_type == "knight":
+            if self.config.mode == "seafarers_pirates":
+                target_ship = self._closest_regular_ship_to_home(player_id)
+                if target_ship is None:
+                    raise GameError("No regular ship available to upgrade into a warship")
+                player.dev_cards.remove("knight")
+                self.dev_card_played_this_turn = True
+                player.knights_played += 1
+                self.warships.add(target_ship)
+                self._log(
+                    "ship_upgraded_warship",
+                    player_id=player_id,
+                    edge_id=target_ship,
+                    total_warships=self._player_warship_count(player_id),
+                )
+                return
             player.dev_cards.remove("knight")
             self.dev_card_played_this_turn = True
             player.knights_played += 1
@@ -1696,6 +2215,288 @@ class CatanGame:
         self._log("trade_cancelled", offer_id=offer_id)
 
     # ------------------------------------------------------------------
+    # PR 3: The Pirate Islands & Wonders of Catan mechanics
+    # ------------------------------------------------------------------
+    def _player_warship_count(self, player_id: str) -> int:
+        return sum(1 for eid in self.warships if self.ships.get(eid) == player_id)
+
+    def _bfs_vertex_distances(self, start_vertices: Sequence[int]) -> Dict[int, int]:
+        dist: Dict[int, int] = {}
+        queue: List[int] = []
+        for sv in start_vertices:
+            if sv not in dist:
+                dist[sv] = 0
+                queue.append(sv)
+        head = 0
+        while head < len(queue):
+            u = queue[head]
+            head += 1
+            du = dist[u]
+            for eid in self.board.vertices[u].edge_ids:
+                a, b = self.board.edges[eid].vertex_ids
+                nb = b if a == u else a
+                if nb not in dist:
+                    dist[nb] = du + 1
+                    queue.append(nb)
+        return dist
+
+    def _closest_regular_ship_to_home(self, player_id: str) -> Optional[int]:
+        regular_ships = sorted(
+            eid for eid, owner in self.ships.items() if owner == player_id and eid not in self.warships
+        )
+        if not regular_ships:
+            return None
+        home_coastal = [
+            vid
+            for vid, (owner, _bt) in self.buildings.items()
+            if owner == player_id
+            and any(self.board.tiles[tid].island_id == 0 for tid in self.board.vertices[vid].tile_ids)
+            and any(self.board.edge_kind(eid) in ("coastal", "sea") for eid in self.board.vertices[vid].edge_ids)
+        ]
+        if not home_coastal:
+            home_coastal = [vid for vid, (owner, _bt) in self.buildings.items() if owner == player_id]
+        if not home_coastal:
+            return regular_ships[0]
+        dist = self._bfs_vertex_distances(home_coastal)
+        return min(
+            regular_ships,
+            key=lambda eid: (
+                min(dist.get(v, 9999) for v in self.board.edges[eid].vertex_ids),
+                eid,
+            ),
+        )
+
+    def _advance_pirate_fleet(self, steps: int) -> None:
+        track = self.board.pirate_track
+        if not track:
+            return
+        self.pirate_track_index = (self.pirate_track_index + steps) % len(track)
+        self.pirate_tile_id = track[self.pirate_track_index]
+        tile = self.board.tiles[self.pirate_tile_id]
+        self._log("pirate_fleet_moved", tile_id=self.pirate_tile_id, steps=steps)
+
+        affected: Set[str] = set()
+        for vid in tile.vertex_ids:
+            b = self.buildings.get(vid)
+            if b is not None:
+                affected.add(b[0])
+        for eid in tile.edge_ids:
+            owner = self.ships.get(eid)
+            if owner is not None:
+                affected.add(owner)
+
+        for pid in self.player_order:
+            if pid not in affected:
+                continue
+            w = self._player_warship_count(pid)
+            if w > steps:
+                self._log("pirate_raid_repelled", player_id=pid, warships=w, strength=steps)
+            elif w == steps:
+                self._log("pirate_raid_draw", player_id=pid, warships=w, strength=steps)
+            else:
+                has_city = any(self.buildings.get(vid) == (pid, "city") for vid in tile.vertex_ids)
+                target_loss = 2 if has_city else 1
+                player = self.players[pid]
+                lost = 0
+                for _ in range(min(target_loss, player.hand_size)):
+                    pool = [r for r, c in player.resources.items() for _ in range(c)]
+                    if not pool:
+                        break
+                    chosen = self.rng.choice(pool)
+                    player.resources[chosen] -= 1
+                    self.bank[chosen] += 1
+                    lost += 1
+                self._log("pirate_raid_lost", player_id=pid, count=lost, warships=w, strength=steps)
+
+    def _own_fortress(self, player_id: str) -> Optional[Dict[str, object]]:
+        for fort in self.board.pirate_fortresses.values():
+            if fort.get("owner_id") == player_id:
+                return fort
+        return None
+
+    def can_attack_fortress(self, player_id: str) -> bool:
+        if (
+            self.config.mode != "seafarers_pirates"
+            or self.phase != Phase.MAIN
+            or self.current_player_id != player_id
+            or self.fortress_attacked_this_turn
+            or self.players[player_id].conquered_fortress
+        ):
+            return False
+        fort = self._own_fortress(player_id)
+        if fort is None or fort.get("conquered", False):
+            return False
+        f_vid = int(fort["vertex_id"])
+        return any(self.ships.get(eid) == player_id for eid in self.board.vertices[f_vid].edge_ids)
+
+    def attack_fortress(self, player_id: str, forced_roll: Optional[int] = None) -> Dict[str, object]:
+        self._require_active(player_id)
+        self._require_phase(Phase.MAIN)
+        if not self.can_attack_fortress(player_id):
+            raise GameError("Cannot attack pirate fortress right now")
+        fort = self._own_fortress(player_id)
+        assert fort is not None
+        f_vid = int(fort["vertex_id"])
+
+        if forced_roll is not None:
+            if not (1 <= forced_roll <= 6):
+                raise GameError("Forced roll must be between 1 and 6")
+            roll = forced_roll
+        else:
+            roll = self.rng.randint(1, 6)
+
+        self.fortress_attacked_this_turn = True
+        w = self._player_warship_count(player_id)
+
+        if w > roll:
+            fort["layers"] = max(0, int(fort["layers"]) - 1)
+            outcome = "hit"
+            if fort["layers"] == 0:
+                fort["conquered"] = True
+                self.players[player_id].conquered_fortress = True
+                self.buildings[f_vid] = (player_id, "settlement")
+                if self.players[player_id].settlements_left > 0:
+                    self.players[player_id].settlements_left -= 1
+                outcome = "conquered"
+            self._log(
+                "fortress_attacked",
+                player_id=player_id,
+                vertex_id=f_vid,
+                roll=roll,
+                warships=w,
+                outcome=outcome,
+                layers_left=fort["layers"],
+                ships_lost=0,
+            )
+            self._check_active_victory()
+            return {
+                "roll": roll,
+                "warships": w,
+                "outcome": outcome,
+                "layers_left": fort["layers"],
+                "ships_lost": 0,
+            }
+
+        to_lose = 1 if w == roll else 2
+        outcome = "draw" if w == roll else "lost"
+        dist = self._bfs_vertex_distances([f_vid])
+        own_ships = [eid for eid, owner in self.ships.items() if owner == player_id]
+        own_ships.sort(
+            key=lambda eid: (
+                min(dist.get(v, 9999) for v in self.board.edges[eid].vertex_ids),
+                1 if eid in self.warships else 0,
+                eid,
+            )
+        )
+        removed = 0
+        for eid in own_ships[:to_lose]:
+            del self.ships[eid]
+            self.warships.discard(eid)
+            self.ships_built_this_turn.discard(eid)
+            self.players[player_id].ships_left += 1
+            removed += 1
+
+        self._log(
+            "fortress_attacked",
+            player_id=player_id,
+            vertex_id=f_vid,
+            roll=roll,
+            warships=w,
+            outcome=outcome,
+            layers_left=fort["layers"],
+            ships_lost=removed,
+        )
+        return {
+            "roll": roll,
+            "warships": w,
+            "outcome": outcome,
+            "layers_left": fort["layers"],
+            "ships_lost": removed,
+        }
+
+    def check_wonder_prereq(self, player_id: str, wonder_id: str) -> bool:
+        if wonder_id not in WONDERS_CATALOG:
+            return False
+        if wonder_id == "great_bridge":
+            return any(
+                self.buildings.get(vid, (None, None))[0] == player_id
+                for vid in self.board.strait_vertices
+            )
+        if wonder_id == "great_wall":
+            return any(
+                self.buildings.get(vid, (None, None))[0] == player_id
+                for vid in self.board.wasteland_vertices
+            )
+        if wonder_id == "monument":
+            has_port_city = any(
+                b == (player_id, "city") and self.board.vertices[vid].port_type is not None
+                for vid, b in self.buildings.items()
+            )
+            return has_port_city and self.players[player_id].longest_road_length >= 5
+        if wonder_id == "cathedral":
+            cities = sum(1 for b in self.buildings.values() if b == (player_id, "city"))
+            return cities >= 1 and self.total_vp(player_id) >= 6
+        if wonder_id == "theater":
+            cities = sum(1 for b in self.buildings.values() if b == (player_id, "city"))
+            return cities >= 2
+        return False
+
+    def legal_buildable_wonders(self, player_id: str) -> List[str]:
+        if (
+            self.config.mode != "seafarers_wonders"
+            or self.phase != Phase.MAIN
+            or self.current_player_id != player_id
+        ):
+            return []
+        p = self.players[player_id]
+        if p.wonder_id is not None:
+            if p.wonder_level < 4 and self._can_afford(p, WONDERS_CATALOG[p.wonder_id]["cost"]):  # type: ignore[arg-type]
+                return [p.wonder_id]
+            return []
+        out: List[str] = []
+        for wid, wdef in WONDERS_CATALOG.items():
+            if self.wonders.get(wid, {}).get("owner_id") is not None:
+                continue
+            if self.check_wonder_prereq(player_id, wid) and self._can_afford(p, wdef["cost"]):  # type: ignore[arg-type]
+                out.append(wid)
+        return out
+
+    def build_wonder(self, player_id: str, wonder_id: str) -> None:
+        self._require_active(player_id)
+        self._require_phase(Phase.MAIN)
+        if self.config.mode != "seafarers_wonders":
+            raise GameError("Wonders are only available in Wonders of Catan")
+        if wonder_id not in WONDERS_CATALOG:
+            raise GameError(f"Unknown wonder: {wonder_id}")
+        p = self.players[player_id]
+        if p.wonder_id is not None:
+            if p.wonder_id != wonder_id:
+                raise GameError(f"Player already claimed wonder {p.wonder_id}")
+            if p.wonder_level >= 4:
+                raise GameError("Wonder is already at maximum level 4")
+        else:
+            if self.wonders[wonder_id]["owner_id"] is not None:
+                raise GameError(f"Wonder {wonder_id} has already been claimed")
+            if not self.check_wonder_prereq(player_id, wonder_id):
+                raise GameError(f"Prerequisite not met for wonder {wonder_id}")
+
+        cost = WONDERS_CATALOG[wonder_id]["cost"]
+        self._pay_to_bank(p, cost)  # type: ignore[arg-type]
+        if p.wonder_id is None:
+            p.wonder_id = wonder_id
+            self.wonders[wonder_id]["owner_id"] = player_id
+        p.wonder_level += 1
+        self.wonders[wonder_id]["level"] = p.wonder_level
+        self._log(
+            "wonder_built",
+            player_id=player_id,
+            wonder_id=wonder_id,
+            wonder_name=WONDERS_CATALOG[wonder_id]["name"],
+            level=p.wonder_level,
+        )
+        self._check_active_victory()
+
+    # ------------------------------------------------------------------
     # End turn
     # ------------------------------------------------------------------
     def end_turn(self, player_id: str) -> None:
@@ -1716,6 +2517,7 @@ class CatanGame:
         self.dev_card_played_this_turn = False
         self.ships_built_this_turn.clear()
         self.ship_moved_this_turn = False
+        self.fortress_attacked_this_turn = False
         self.current_player_index = (self.current_player_index + 1) % len(self.player_order)
         self.turn_number += 1
         self.phase = Phase.PRE_ROLL

@@ -6,7 +6,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from .board import RESOURCES
-from .rules import BUILD_COSTS, CatanGame, Phase
+from .rules import BUILD_COSTS, CatanGame, Phase, WONDERS_CATALOG
 
 
 def _legal_actions_for_viewer(game: CatanGame, viewer_id: str) -> Dict[str, Any]:
@@ -24,6 +24,7 @@ def _legal_actions_for_viewer(game: CatanGame, viewer_id: str) -> Dict[str, Any]
         "road_edges": [],
         "ship_edges": [],
         "movable_ship_edges": {},
+        "harbor_placement_edges": [],
         "city_vertices": [],
         "robber_tiles": [],
         "pirate_tiles": [],
@@ -57,6 +58,8 @@ def _legal_actions_for_viewer(game: CatanGame, viewer_id: str) -> Dict[str, Any]
             out["pirate_tiles"] = game.legal_pirate_tiles(viewer_id)
     elif game.phase == Phase.ROBBER_STEAL:
         out["steal_targets"] = game.legal_steal_targets(viewer_id)
+    elif game.phase == Phase.PLACE_HARBOR:
+        out["harbor_placement_edges"] = game.legal_harbor_placement_edges(viewer_id)
     elif game.phase == Phase.ROAD_BUILDING:
         out["road_edges"] = game.legal_road_edges(viewer_id)
         if game.config.is_seafarers:
@@ -74,6 +77,10 @@ def _legal_actions_for_viewer(game: CatanGame, viewer_id: str) -> Dict[str, Any]
         if game._can_afford(p, BUILD_COSTS["city"]):
             out["city_vertices"] = game.legal_city_vertices(viewer_id)
         out["can_buy_dev_card"] = bool(game.dev_deck) and game._can_afford(p, BUILD_COSTS["dev_card"])
+        if game.config.mode == "seafarers_pirates":
+            out["can_attack_fortress"] = game.can_attack_fortress(viewer_id)
+        if game.config.mode == "seafarers_wonders":
+            out["buildable_wonders"] = game.legal_buildable_wonders(viewer_id)
         if not game.dev_card_played_this_turn:
             out["playable_dev_cards"] = _playable_dev_cards(game, viewer_id)
 
@@ -95,6 +102,9 @@ def _playable_dev_cards(game: CatanGame, player_id: str) -> List[str]:
                 and bool(game.legal_ship_edges(player_id))
             )
             if not (can_road or can_ship):
+                continue
+        if card == "knight" and game.config.mode == "seafarers_pirates":
+            if not any(owner == player_id and eid not in game.warships for eid, owner in game.ships.items()):
                 continue
         if card == "year_of_plenty" and not game.config.infinite_bank and sum(game.bank.values()) == 0:
             continue
@@ -129,8 +139,13 @@ def project_game_state(
             "ships_left": p.ships_left,
             "settlements_left": p.settlements_left,
             "cities_left": p.cities_left,
+            "starting_island_ids": sorted(p.starting_island_ids),
             "island_bonus_ids": sorted(p.island_bonus_ids),
             "bonus_vp": p.bonus_vp,
+            "cloth": p.cloth,
+            "conquered_fortress": p.conquered_fortress,
+            "wonder_id": p.wonder_id,
+            "wonder_level": p.wonder_level,
             "trade_muted_this_turn": p.trade_muted_this_turn,
             "ports": sorted(game.player_ports(pid)),
         }
@@ -179,6 +194,9 @@ def project_game_state(
             "mode": game.config.mode,
             "is_seafarers": game.config.is_seafarers,
             "victory_points": game.config.victory_points,
+            "use_longest_road": game.config.use_longest_road,
+            "use_largest_army": game.config.use_largest_army,
+            "use_robber": game.config.use_robber,
             "board_type": game.config.board_type,
             "balanced_dice": game.config.balanced_dice,
             "friendly_robber": game.config.friendly_robber,
@@ -205,6 +223,25 @@ def project_game_state(
         },
         "pending_discards": dict(game.pending_discards),
         "pending_gold_picks": dict(game.pending_gold_picks),
+        "pending_harbor_type": game.pending_harbor_type,
+        "warships": sorted(game.warships),
+        "fortresses": {str(k): dict(v) for k, v in game.board.pirate_fortresses.items()},
+        "wonders": {
+            wid: {
+                "id": wid,
+                "name": WONDERS_CATALOG[wid]["name"],
+                "owner_id": game.wonders[wid]["owner_id"],
+                "level": game.wonders[wid]["level"],
+                "cost": dict(WONDERS_CATALOG[wid]["cost"]),
+                "prereq": WONDERS_CATALOG[wid]["prereq"],
+                "prereq_met_for_viewer": (
+                    game.check_wonder_prereq(viewer_id, wid)
+                    if viewer_id and viewer_id in game.players
+                    else False
+                ),
+            }
+            for wid in WONDERS_CATALOG
+        } if game.config.mode == "seafarers_wonders" else {},
         "road_building_remaining": game.road_building_remaining,
         "offers_created_this_turn": game.offers_created_this_turn,
         "dev_card_played_this_turn": game.dev_card_played_this_turn,

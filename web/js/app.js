@@ -1,7 +1,7 @@
 /**
  * Main Catan frontend application controller.
  * Connects lobby, waiting room, heraldic desktop/mobile HUD, SVG board, confirm bar, and modals.
- * Supports Classic (standard / 1v1_fast) and Seafarers (seafarers_shores / seafarers_fog).
+ * Supports Classic (standard / 1v1_fast) and Seafarers (shores / fog / four_islands / desert).
  */
 
 import { DEV_MODE, api, clearSession, loadSession, RealtimeClient, saveSession } from "./api.js";
@@ -32,6 +32,12 @@ const MODE_LABELS = {
   "1v1_fast": "1v1 极速局",
   seafarers_shores: "航海家：新海岸",
   seafarers_fog: "航海家：迷雾岛",
+  seafarers_four_islands: "航海家：四岛群岛",
+  seafarers_desert: "航海家：穿越沙漠",
+  seafarers_tribe: "航海家：遗忘的部族",
+  seafarers_cloth: "航海家：卡坦岛的布匹",
+  seafarers_pirates: "航海家：海盗群岛",
+  seafarers_wonders: "航海家：卡坦岛的奇观",
 };
 
 const appState = {
@@ -303,7 +309,11 @@ function handleBoardPick(kind, id, extra = null) {
       appState.pendingConfirm = { action: "upgrade_city", payload: { vertex_id: id }, targetId: id, label: `升级城市${yieldTip}`, cost: BUILD_COSTS.city };
     }
   } else if (kind === "edge") {
-    if (g.phase === "SETUP_ROUND_1_ROAD" || g.phase === "SETUP_ROUND_2_ROAD" || g.phase === "ROAD_BUILDING") {
+    if (g.phase === "PLACE_HARBOR") {
+      const pt = g.pending_harbor_type || "3:1";
+      const ptLbl = pt === "3:1" ? "3:1 通用港" : `${RESOURCE_META[pt]?.label || pt} 2:1 专港`;
+      appState.pendingConfirm = { action: "place_tribe_harbor", payload: { edge_id: id }, targetId: id, label: `将「${ptLbl}」放置在此海岸边？`, cost: null };
+    } else if (g.phase === "SETUP_ROUND_1_ROAD" || g.phase === "SETUP_ROUND_2_ROAD" || g.phase === "ROAD_BUILDING") {
       const roadEdges = la.road_edges || [];
       const shipEdges = la.ship_edges || [];
       const inRoad = roadEdges.includes(id);
@@ -971,6 +981,48 @@ const MODE_SHOWCASE = {
     desc: "42 格动态迷雾海域，航船触碰迷雾即时翻开随机陆地/金河并奖励资源，每局都是全新航图。",
     pills: ["2–4 人", "12 胜利分", "动态翻雾 + 发现奖"],
   },
+  seafarers_four_islands: {
+    img: "/assets/opt/mode-shores.webp",
+    badge: "航海家扩展",
+    title: "四岛群岛 · 自由拓荒",
+    desc: "4 座均衡岛屿任意开局，跨海登陆非己方起始岛各获 +2 永久胜利分，率先达成 13 分取胜。",
+    pills: ["2–4 人", "13 胜利分", "四岛自由开局 +2分"],
+  },
+  seafarers_desert: {
+    img: "/assets/opt/mode-standard.webp",
+    badge: "航海家扩展",
+    title: "穿越沙漠 · 海陆并进",
+    desc: "主大陆被 3 格沙漠带截断，既可修路穿越沙漠夺取西北金河外带，也可造船登陆两座外岛各赢 +2 分。",
+    pills: ["2–4 人", "12 胜利分", "沙漠隔离 + 海陆拓荒"],
+  },
+  seafarers_tribe: {
+    img: "/assets/opt/mode-fog.webp",
+    badge: "航海家扩展",
+    title: "遗忘的部族 · 寻宝搬港",
+    desc: "主岛无初始港口！派船只触及外海部族小岛上的 18 处馈赠，赢取 +1 胜利分、免费发展卡或可搬运港口。",
+    pills: ["2–4 人", "13 胜利分", "部族馈赠 + 搬运港口"],
+  },
+  seafarers_cloth: {
+    img: "/assets/opt/mode-shores.webp",
+    badge: "航海家扩展",
+    title: "卡坦岛的布匹 · 航运贸易",
+    desc: "无最长路线奖！从东西双主岛启航连接 8 座原住民村落收集布匹，每 2 匹布换 +1 分，村落耗尽即刻决胜。",
+    pills: ["2–4 人", "14 胜利分", "布匹贸易 · 无最长路线"],
+  },
+  seafarers_pirates: {
+    img: "/assets/opt/mode-fog.webp",
+    badge: "航海家扩展",
+    title: "海盗群岛 · 战舰攻城",
+    desc: "海盗舰队按小骰点沿 10 格环道自动巡航劫掠；打出骑士将航船升级为战舰，攻破专属海盗要塞并达 10 分获胜。",
+    pills: ["2–4 人", "10 分+攻破要塞", "战舰升级 · 环道海盗"],
+  },
+  seafarers_wonders: {
+    img: "/assets/opt/mode-shores.webp",
+    badge: "航海家扩展",
+    title: "卡坦岛的奇观 · 史诗竞速",
+    desc: "5 座全球唯一奇观满足前置后可认领并升至 4 级：率先建成 4 级奇观，或达 10 分且奇观等级严格领先所有对手获胜。",
+    pills: ["2–4 人", "4级奇观/10分领先", "5大唯一奇观 · 外岛+1分"],
+  },
 };
 
 function updateModeShowcase(mode) {
@@ -998,7 +1050,7 @@ function updateModeShowcase(mode) {
   // Seafarers uses dedicated multi-island maps; disable base board selector gracefully
   const boardSel = $("cfg-board");
   if (boardSel) {
-    const isSea = mode === "seafarers_shores" || mode === "seafarers_fog";
+    const isSea = String(mode || "").startsWith("seafarers_");
     boardSel.disabled = isSea;
     boardSel.title = isSea ? "航海家模式使用专属多岛航图" : "";
   }
@@ -1012,9 +1064,18 @@ function renderWaitingRoom(snap) {
   if ($("wait-mode-badge")) $("wait-mode-badge").textContent = modeText;
   if ($("wait-hero-img")) $("wait-hero-img").src = modeInfo.img;
 
-  const isSeafarers = c.mode === "seafarers_shores" || c.mode === "seafarers_fog";
+  const isSeafarers = String(c.mode || "").startsWith("seafarers_");
+  const seafarersMapLabels = {
+    seafarers_fog: "42格动态迷雾海域",
+    seafarers_four_islands: "42格四岛群岛海图",
+    seafarers_desert: "42格沙漠海峡海图",
+    seafarers_tribe: "48格遗忘部族海图",
+    seafarers_cloth: "48格双岛布匹海图",
+    seafarers_pirates: "48格海盗群岛环道图",
+    seafarers_wonders: "48格奇观大陆群岛图",
+  };
   const mapText = isSeafarers
-    ? (c.mode === "seafarers_fog" ? "42格动态迷雾海域" : "官方航海多岛图")
+    ? (seafarersMapLabels[c.mode] || "官方航海多岛图")
     : (c.board_type === "beginner" ? "新手平衡图" : "官方螺旋公平图");
 
   const rulePills = [
@@ -1164,6 +1225,9 @@ function getActiveBoardTargets(game) {
     }
     return { type: "edge", ids: roadEdges, style: "road" };
   }
+  if (game.phase === "PLACE_HARBOR") {
+    return { type: "edge", ids: la.harbor_placement_edges || [], style: "harbor" };
+  }
   if (game.phase === "ROBBER_MOVE") {
     const robberIds = la.robber_tiles || [];
     const pirateIds = la.pirate_tiles || [];
@@ -1199,6 +1263,7 @@ function phaseStatusText(snap) {
     PRE_ROLL:                 isMe ? "你的回合：请掷骰子（或先打 1 张发展卡）" : `轮到 ${name} 掷骰子…`,
     DISCARD:                  "掷出了 7！等待手牌超限玩家并行弃牌…",
     GOLD_PICK:                "✨ 金河产出！等待相邻玩家并行自选资源…",
+    PLACE_HARBOR:             isMe ? "⚓ 部族赠予港口！请点击主岛绿光高亮的海岸边放置港口" : `等待 ${name} 放置部族港口…`,
     ROBBER_MOVE:              isMe ? (isSea ? "请点击陆地移动强盗，或点击海洋移动海盗船" : "请点击地块移动强盗") : `等待 ${name} 移动${isSea ? "强盗 / 海盗船" : "强盗"}…`,
     ROBBER_STEAL:             isMe ? (g.active_raider === "pirate" ? "请选择要被海盗船掠夺的对手" : "请选择要抢劫的相邻对手") : `等待 ${name} 选择掠夺对象…`,
     ROAD_BUILDING:            isMe ? `道路建设卡：还可免费修 ${g.road_building_remaining} 段${isSea ? "（路或船）" : "道路"}` : `${name} 正在使用道路建设卡…`,
@@ -1336,6 +1401,11 @@ function renderGame() {
   appState.prevPlayerHands = Object.fromEntries(g.players.map((p) => [p.player_id, p.hand_size]));
 
   const roadLbl = isSeafarers ? "路线" : "道路";
+  const useLongestRoad = g.config?.use_longest_road !== false;
+  const useLargestArmy = g.config?.use_largest_army !== false;
+  const isClothMode = g.config?.mode === "seafarers_cloth";
+  const isPiratesMode = g.config?.mode === "seafarers_pirates";
+  const isWondersMode = g.config?.mode === "seafarers_wonders";
   $("desktop-players-list").innerHTML = g.players.map((p) => {
     const isAct = p.player_id === g.current_player_id;
     const isDiscarding = g.phase === "DISCARD" && g.pending_discards[p.player_id];
@@ -1356,6 +1426,11 @@ function renderGame() {
     const bonusBadge = isSeafarers && (p.bonus_vp || 0) > 0
       ? `<span class="pcard-bonus-vp" title="外岛开拓奖励分">+${p.bonus_vp}🏝</span>`
       : "";
+    const scenarioBadge = isWondersMode && (p.wonder_level || 0) > 0
+      ? `<span class="pcard-bonus-vp" title="奇观进度">🏛Lv.${p.wonder_level}/4</span>`
+      : (isPiratesMode && p.conquered_fortress
+        ? `<span class="pcard-bonus-vp" title="已攻破海盗要塞">🏴‍☠️已破</span>`
+        : "");
     return `
       <div class="player-card parchment-card ${isAct ? "active-turn" : ""}" style="--pcolor:${pColor};">
         <div class="pcard-head" style="background:${pColor};">
@@ -1363,13 +1438,17 @@ function renderGame() {
           <div class="pcard-name" title="${esc(p.name)}">
             ${esc(p.name)}${p.player_id === snap.viewer_id ? " (你)" : ""}${seat.is_ai ? " [电脑]" : ""}${!seat.connected ? " [离线]" : ""}
           </div>
-          <div class="pcard-vp" title="胜利分">${vpDisplay} 分${bonusBadge}</div>
+          <div class="pcard-vp" title="胜利分">${vpDisplay} 分${bonusBadge}${scenarioBadge}</div>
         </div>
         <div class="pstat-grid">
           <div class="pstat-cell ${handFlashCls}" title="资源手牌数">${HUD_SVG.bag}<span class="pstat-lbl">手牌</span><b>${p.hand_size}</b>${handDeltaPill}</div>
           <div class="pstat-cell" title="未打发展卡">${HUD_SVG.dev}<span class="pstat-lbl">发展卡</span><b>${p.unplayed_dev_cards}</b></div>
-          <div class="pstat-cell ${hasArmy ? "pstat-award-held" : ""}" title="${hasArmy ? "持有最大军队 +2分" : "已打骑士数"}">${HUD_SVG.knight}<span class="pstat-lbl">骑士</span><b>${p.knights_played}</b>${hasArmy ? `<b class="m-award-tag">+2</b>` : ""}</div>
-          <div class="pstat-cell ${hasRoad ? "pstat-award-held" : ""}" title="${hasRoad ? `持有最长${roadLbl} +2分` : `最长${roadLbl}`}">${HUD_SVG.road}<span class="pstat-lbl">${roadLbl}</span><b>${p.longest_road_length}</b>${hasRoad ? `<b class="m-award-tag">+2</b>` : ""}</div>
+          ${useLargestArmy
+            ? `<div class="pstat-cell ${hasArmy ? "pstat-award-held" : ""}" title="${hasArmy ? "持有最大军队 +2分" : "已打骑士数"}">${HUD_SVG.knight}<span class="pstat-lbl">骑士</span><b>${p.knights_played}</b>${hasArmy ? `<b class="m-award-tag">+2</b>` : ""}</div>`
+            : `<div class="pstat-cell" title="已升级战舰数">⚔<span class="pstat-lbl">战舰</span><b>${(g.warships || []).filter((eid) => g.ships?.[String(eid)] === p.player_id).length}</b></div>`}
+          ${useLongestRoad
+            ? `<div class="pstat-cell ${hasRoad ? "pstat-award-held" : ""}" title="${hasRoad ? `持有最长${roadLbl} +2分` : `最长${roadLbl}`}">${HUD_SVG.road}<span class="pstat-lbl">${roadLbl}</span><b>${p.longest_road_length}</b>${hasRoad ? `<b class="m-award-tag">+2</b>` : ""}</div>`
+            : (isClothMode ? `<div class="pstat-cell" title="已收集布匹（每 2 匹 +1 胜利分）">🧶<span class="pstat-lbl">布匹</span><b>${p.cloth || 0}</b>${(p.cloth || 0) >= 2 ? `<b class="m-award-tag">+${Math.floor((p.cloth || 0) / 2)}</b>` : ""}</div>` : "")}
         </div>
         ${isHost && !seat.connected && !seat.is_ai ? `
           <div class="autopilot-chip">
@@ -1432,8 +1511,12 @@ function renderGame() {
         </div>
         <div class="m-sub">
           <span>${HUD_SVG.bag}${p.hand_size}${mDeltaHtml}</span>
-          <span class="${hasArmy ? "m-award-held" : ""}" title="${hasArmy ? "持有最大军队 +2分" : "已打骑士卡"}">${HUD_SVG.knight}${p.knights_played}${hasArmy ? `<b class="m-award-tag">+2</b>` : ""}</span>
-          <span class="${hasRoad ? "m-award-held" : ""}" title="${hasRoad ? `持有最长${roadLbl} +2分` : `最长连续${roadLbl}`}">${HUD_SVG.road}${p.longest_road_length}${hasRoad ? `<b class="m-award-tag">+2</b>` : ""}</span>
+          ${useLargestArmy
+            ? `<span class="${hasArmy ? "m-award-held" : ""}" title="${hasArmy ? "持有最大军队 +2分" : "已打骑士卡"}">${HUD_SVG.knight}${p.knights_played}${hasArmy ? `<b class="m-award-tag">+2</b>` : ""}</span>`
+            : `<span title="战舰数">⚔${(g.warships || []).filter((eid) => g.ships?.[String(eid)] === p.player_id).length}</span>`}
+          ${useLongestRoad
+            ? `<span class="${hasRoad ? "m-award-held" : ""}" title="${hasRoad ? `持有最长${roadLbl} +2分` : `最长连续${roadLbl}`}">${HUD_SVG.road}${p.longest_road_length}${hasRoad ? `<b class="m-award-tag">+2</b>` : ""}</span>`
+            : (isClothMode ? `<span title="布匹（每2匹+1分）">🧶${p.cloth || 0}${(p.cloth || 0) >= 2 ? `<b class="m-award-tag">+${Math.floor((p.cloth || 0) / 2)}</b>` : ""}</span>` : "")}
         </div>
       </div>
     `;
@@ -1444,6 +1527,8 @@ function renderGame() {
   const roadHolder = g.players.find((p) => p.player_id === g.longest_road.holder);
   const armyEl = $("award-army");
   const roadEl = $("award-road");
+  armyEl.classList.toggle("hidden", !useLargestArmy);
+  roadEl.classList.toggle("hidden", !useLongestRoad);
   roadEl.querySelector(".award-label").textContent = isSeafarers ? "最长贸易路线" : "最长道路";
   armyEl.querySelector(".award-holder").textContent = armyHolder ? `${armyHolder.name} (${g.largest_army.size})` : "无人 (≥3)";
   roadEl.querySelector(".award-holder").textContent = roadHolder ? `${roadHolder.name} (${g.longest_road.length})` : "无人 (≥5)";
@@ -1605,6 +1690,17 @@ function renderGame() {
 
   $("btn-roll-dice").classList.toggle("hidden", !la.can_roll);
   $("btn-end-turn").classList.toggle("hidden", !la.can_end_turn);
+  const atkBtn = $("btn-attack-fortress");
+  if (atkBtn) {
+    atkBtn.classList.toggle("hidden", !(g.config?.mode === "seafarers_pirates" && la.can_attack_fortress));
+  }
+  const wonBtn = $("btn-open-wonders");
+  if (wonBtn) {
+    const isWonders = g.config?.mode === "seafarers_wonders";
+    wonBtn.classList.toggle("hidden", !isWonders);
+    const hasBuildable = (la.buildable_wonders || []).length > 0;
+    wonBtn.classList.toggle("has-ready-wonder", hasBuildable);
+  }
 
   // 5. Action Confirm Bar (Fig 5) + Coastal Road/Ship Toggle + Two-Step Move Ship Controls
   const isCoastalPhase = la.is_active && (
@@ -1908,6 +2004,31 @@ function renderEventLog(g) {
       case "gold_picked": return `${nameOf(ev.player_id)} 从金河领取了 ${esc(formatBundle(ev.resources || {}))}`;
       case "gold_skipped_empty_bank": return `${nameOf(ev.player_id)} 因银行耗尽跳过金河领牌`;
       case "island_bonus_earned": return `${nameOf(ev.player_id)} 首次登陆外岛 #${ev.island_id}，获得 <strong>+${ev.vp || 2} 胜利分</strong> 🏝`;
+      case "tribe_gift_claimed": {
+        if (ev.kind === "vp") return `${nameOf(ev.player_id)} 获得部族馈赠：<strong>+${ev.vp || 1} 胜利分</strong> 🗿`;
+        if (ev.kind === "dev_card") return `${nameOf(ev.player_id)} 获得部族馈赠：${ev.card_drawn ? "免费 1 张发展卡" : "（牌库已空）"} 📜`;
+        const pt = ev.port_type === "3:1" ? "3:1 通用港" : `${RESOURCE_META[ev.port_type]?.label || ev.port_type} 2:1 港`;
+        return `${nameOf(ev.player_id)} 获得部族馈赠：可搬运 <strong>${esc(pt)}</strong> ⚓`;
+      }
+      case "tribe_harbor_placed": {
+        const pt = ev.port_type === "3:1" ? "3:1 通用港" : `${RESOURCE_META[ev.port_type]?.label || ev.port_type} 2:1 港`;
+        return `${nameOf(ev.player_id)} 将 <strong>${esc(pt)}</strong> 安置在了主岛海岸 ⚓`;
+      }
+      case "tribe_harbor_forfeited": return `${nameOf(ev.player_id)} 无合法海岸建筑边，部族港口作废`;
+      case "cloth_collected": return `${nameOf(ev.player_id)} ${ev.reason === "connect" ? "首次连通村落" : `骰点 ${ev.number} 产布`}，获得 <strong>+1 布匹</strong> 🧶（村落余 ${ev.cloth_left}）`;
+      case "pirate_stole_cloth": return `${nameOf(ev.thief_id)} 用海盗船抢走了 ${nameOf(ev.victim_id)} <strong>1 匹布</strong> 🏴‍☠️🧶`;
+      case "pirate_fleet_moved": return `🏴‍☠️ 海盗舰队顺时针巡航 <strong>${ev.steps}</strong> 格`;
+      case "pirate_raid_repelled": return `⚔ ${nameOf(ev.player_id)} 凭借 <strong>${ev.warships}</strong> 艘战舰击退海盗（海盗战力 ${ev.strength}）`;
+      case "pirate_raid_draw": return `🛡 ${nameOf(ev.player_id)} 与海盗势均力敌（战力 ${ev.strength}），未受损失`;
+      case "pirate_raid_lost": return `🏴‍☠️ ${nameOf(ev.player_id)} 遭海盗劫掠，交出 <strong>${ev.count}</strong> 张资源牌`;
+      case "seven_stole": return `${nameOf(ev.thief_id)} 掷出 7 点，顺手抢走了 ${nameOf(ev.victim_id)} 1 张资源牌`;
+      case "ship_upgraded_warship": return `⚔ ${nameOf(ev.player_id)} 打出骑士，将一艘航船升级为 <strong>战舰</strong>（共 ${ev.total_warships} 艘）`;
+      case "fortress_attacked": {
+        if (ev.outcome === "conquered") return `🏰 ${nameOf(ev.player_id)} 战舰(${ev.warships}) > 掷骰(${ev.roll})，<strong>彻底攻破海盗要塞并建起定居点！</strong>`;
+        if (ev.outcome === "hit") return `⚔ ${nameOf(ev.player_id)} 战舰(${ev.warships}) > 掷骰(${ev.roll})，削弱要塞 1 层（剩余 ${ev.layers_left} 层）`;
+        return `💥 ${nameOf(ev.player_id)} 攻打要塞受挫（战舰 ${ev.warships} vs 骰点 ${ev.roll}），损失 ${ev.ships_lost} 艘船`;
+      }
+      case "wonder_built": return `🏛 ${nameOf(ev.player_id)} 推进奇观「<strong>${esc(ev.wonder_name || ev.wonder_id)}</strong>」至 <strong>Lv.${ev.level}/4</strong>`;
       case "fog_revealed": {
         const tLbl = TERRAIN_LABELS[ev.terrain] || ev.terrain;
         const numStr = ev.number ? `（${ev.number}）` : "";
@@ -1942,8 +2063,10 @@ function applyModeSelection(mode) {
   $("cfg-mode").value = mode;
   const is1v1 = mode === "1v1_fast";
   if (mode === "1v1_fast") $("cfg-vp").value = "15";
-  else if (mode === "seafarers_shores") $("cfg-vp").value = "14";
-  else if (mode === "seafarers_fog") $("cfg-vp").value = "12";
+  else if (mode === "seafarers_shores" || mode === "seafarers_cloth") $("cfg-vp").value = "14";
+  else if (mode === "seafarers_pirates" || mode === "seafarers_wonders") $("cfg-vp").value = "10";
+  else if (mode === "seafarers_four_islands" || mode === "seafarers_tribe") $("cfg-vp").value = "13";
+  else if (mode === "seafarers_fog" || mode === "seafarers_desert") $("cfg-vp").value = "12";
   else $("cfg-vp").value = "10";
 
   $("cfg-balanced-dice").checked = is1v1;
@@ -2136,6 +2259,8 @@ $("btn-end-turn").onclick = () => {
 };
 $("btn-open-trade").onclick = () => appState.room && modals.openTrade(appState.room, "players");
 $("btn-open-dev").onclick = () => appState.room && modals.openDevCards(appState.room);
+$("btn-attack-fortress") && ($("btn-attack-fortress").onclick = () => sendAction("attack_fortress", {}));
+$("btn-open-wonders") && ($("btn-open-wonders").onclick = () => appState.room && modals.openWonders(appState.room));
 
 $("btn-zoom-in").onclick = () => boardView.zoomIn();
 $("btn-zoom-out").onclick = () => boardView.zoomOut();

@@ -727,6 +727,12 @@ class Room:
                 g.place_road_building_road(player_id, int(payload["edge_id"]))
             elif action == "place_road_building_ship":
                 g.place_road_building_ship(player_id, int(payload["edge_id"]))
+            elif action == "place_tribe_harbor":
+                g.place_tribe_harbor(player_id, int(payload["edge_id"]))
+            elif action == "attack_fortress":
+                g.attack_fortress(player_id)
+            elif action == "build_wonder":
+                g.build_wonder(player_id, str(payload["wonder_id"]))
             elif action == "bank_trade":
                 g.bank_trade(player_id, str(payload["give_resource"]), str(payload["receive_resource"]))
             elif action == "propose_trade":
@@ -903,6 +909,13 @@ class Room:
                 g.steal_resource(active_id, g.rng.choice(targets))
             else:
                 return False
+        elif g.phase == Phase.PLACE_HARBOR:
+            edges = g.legal_harbor_placement_edges(active_id)
+            if edges:
+                g.place_tribe_harbor(active_id, edges[0])
+            else:
+                g.pending_harbor_type = None
+                g.phase = g._phase_after_harbor
         elif g.phase == Phase.ROAD_BUILDING:
             edges = g.legal_road_edges(active_id)
             if edges:
@@ -1001,6 +1014,18 @@ class Room:
                         "pirate_stole",
                         "fog_revealed",
                         "island_bonus_earned",
+                        "tribe_gift_claimed",
+                        "tribe_harbor_placed",
+                        "cloth_collected",
+                        "pirate_stole_cloth",
+                        "pirate_fleet_moved",
+                        "pirate_raid_repelled",
+                        "pirate_raid_draw",
+                        "pirate_raid_lost",
+                        "seven_stole",
+                        "ship_upgraded_warship",
+                        "fortress_attacked",
+                        "wonder_built",
                         "longest_road_changed",
                         "largest_army_changed",
                     }:
@@ -1062,6 +1087,7 @@ class Room:
                 "config": {
                     "mode": self.config.mode,
                     "victory_points": self.config.victory_points,
+                    "use_longest_road": self.config.use_longest_road,
                     "board_type": self.config.board_type,
                     "balanced_dice": self.config.balanced_dice,
                     "friendly_robber": self.config.friendly_robber,

@@ -117,6 +117,12 @@
                 <option value="1v1_fast">1v1 极速局（2人 · 15分）</option>
                 <option value="seafarers_shores">航海家：新海岸（2–4人 · 14分）</option>
                 <option value="seafarers_fog">航海家：迷雾岛（2–4人 · 12分）</option>
+                <option value="seafarers_four_islands">航海家：四岛群岛（2–4人 · 13分）</option>
+                <option value="seafarers_desert">航海家：穿越沙漠（2–4人 · 12分）</option>
+                <option value="seafarers_tribe">航海家：遗忘的部族（2–4人 · 13分）</option>
+                <option value="seafarers_cloth">航海家：卡坦岛的布匹（2–4人 · 14分）</option>
+                <option value="seafarers_pirates">航海家：海盗群岛（2–4人 · 10分+攻破要塞）</option>
+                <option value="seafarers_wonders">航海家：卡坦岛的奇观（2–4人 · 4级奇观/10分领先）</option>
               </select>
               <div class="mode-cards-grid" id="mode-cards-grid">
                 <label class="mode-card is-selected" data-mode-card="standard">
@@ -155,6 +161,60 @@
                     <span class="mode-card-meta">2–4人 · 12分</span>
                   </div>
                 </label>
+                <label class="mode-card" data-mode-card="seafarers_four_islands">
+                  <input type="radio" name="lobby_mode" value="seafarers_four_islands" class="visually-hidden" />
+                  <img src="/assets/opt/mode-shores.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
+                  <span class="mode-card-check" aria-hidden="true">✓</span>
+                  <div class="mode-card-caption">
+                    <span class="mode-card-name">航海：四岛群岛</span>
+                    <span class="mode-card-meta">2–4人 · 13分</span>
+                  </div>
+                </label>
+                <label class="mode-card" data-mode-card="seafarers_desert">
+                  <input type="radio" name="lobby_mode" value="seafarers_desert" class="visually-hidden" />
+                  <img src="/assets/opt/mode-standard.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
+                  <span class="mode-card-check" aria-hidden="true">✓</span>
+                  <div class="mode-card-caption">
+                    <span class="mode-card-name">航海：穿越沙漠</span>
+                    <span class="mode-card-meta">2–4人 · 12分</span>
+                  </div>
+                </label>
+                <label class="mode-card" data-mode-card="seafarers_tribe">
+                  <input type="radio" name="lobby_mode" value="seafarers_tribe" class="visually-hidden" />
+                  <img src="/assets/opt/mode-fog.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
+                  <span class="mode-card-check" aria-hidden="true">✓</span>
+                  <div class="mode-card-caption">
+                    <span class="mode-card-name">航海：遗忘的部族</span>
+                    <span class="mode-card-meta">2–4人 · 13分</span>
+                  </div>
+                </label>
+                <label class="mode-card" data-mode-card="seafarers_cloth">
+                  <input type="radio" name="lobby_mode" value="seafarers_cloth" class="visually-hidden" />
+                  <img src="/assets/opt/mode-shores.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
+                  <span class="mode-card-check" aria-hidden="true">✓</span>
+                  <div class="mode-card-caption">
+                    <span class="mode-card-name">航海：卡坦岛的布匹</span>
+                    <span class="mode-card-meta">2–4人 · 14分</span>
+                  </div>
+                </label>
+                <label class="mode-card" data-mode-card="seafarers_pirates">
+                  <input type="radio" name="lobby_mode" value="seafarers_pirates" class="visually-hidden" />
+                  <img src="/assets/opt/mode-fog.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
+                  <span class="mode-card-check" aria-hidden="true">✓</span>
+                  <div class="mode-card-caption">
+                    <span class="mode-card-name">航海：海盗群岛</span>
+                    <span class="mode-card-meta">2–4人 · 10分+要塞</span>
+                  </div>
+                </label>
+                <label class="mode-card" data-mode-card="seafarers_wonders">
+                  <input type="radio" name="lobby_mode" value="seafarers_wonders" class="visually-hidden" />
+                  <img src="/assets/opt/mode-shores.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
+                  <span class="mode-card-check" aria-hidden="true">✓</span>
+                  <div class="mode-card-caption">
+                    <span class="mode-card-name">航海：卡坦岛的奇观</span>
+                    <span class="mode-card-meta">2–4人 · 奇观竞速</span>
+                  </div>
+                </label>
               </div>
             </fieldset>
 
@@ -165,6 +225,7 @@
                   <option value="8">8 分（极速）</option>
                   <option value="10" selected>10 分（标准）</option>
                   <option value="12">12 分（长局）</option>
+                  <option value="13">13 分（四岛推荐）</option>
                   <option value="14">14 分（新海岸推荐）</option>
                   <option value="15">15 分（1v1 推荐）</option>
                 </select>
@@ -528,6 +589,8 @@
         <div class="turn-controls">
           <button id="btn-open-trade" class="btn btn-gold">交易</button>
           <button id="btn-open-dev" class="btn btn-parchment">发展卡 <span id="my-dev-count">0</span></button>
+          <button id="btn-attack-fortress" class="btn btn-fortress hidden">⚔ 攻打海盗要塞</button>
+          <button id="btn-open-wonders" class="btn btn-wonder hidden">🏛 奇观进度</button>
           <button id="btn-roll-dice" class="btn btn-teal hidden">掷骰子</button>
           <button id="btn-end-turn" class="btn btn-crimson hidden">结束回合</button>
         </div>

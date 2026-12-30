@@ -954,89 +954,187 @@ const COLOR_LABELS = { red: "红", blue: "蓝", green: "绿", purple: "紫" };
 
 const MODE_SHOWCASE = {
   standard: {
-    img: "/assets/opt/mode-standard.webp",
-    badge: "经典卡坦岛",
-    title: "标准局 · 经典拓荒",
-    desc: "19 块经典六边形岛屿，官方 A–R 螺旋公平布点与 9 座海岸港口，率先达成 10 分称霸卡坦岛。",
+    expansion: "base",
+    img: "/assets/opt/hero-base.webp",
+    badge: "基础版 · 经典",
+    stars: "推荐 ★★★",
+    title: "经典标准局 · 拓荒卡坦",
+    desc: "经典卡坦岛基础版对局：通过收集资源、自由贸易与建设发展，扩张道路与村庄城镇，率先夺得 10 胜利分问鼎卡坦之王。",
+    win: "率先达到 10 胜利分",
+    map: "19 格经典陆地岛屿 · 9 座港口",
+    rules: "最长道路 +2 分 · 最大军队 +2 分",
     pills: ["3–4 人", "10 胜利分", "6/8 不相邻"],
   },
   "1v1_fast": {
-    img: "/assets/opt/mode-1v1.webp",
-    badge: "双人快节奏",
-    title: "1v1 极速对决",
-    desc: "专为双人优化的高节奏对局：默认平衡骰子池、友善强盗与 9 张弃牌上限，直奔 15 分决胜。",
+    expansion: "base",
+    img: "/assets/opt/hero-base.webp",
+    badge: "基础版 · 双人",
+    stars: "节奏 ★★☆",
+    title: "1v1 极速对决 · 双人争锋",
+    desc: "专为双人优化的高节奏基础版对局：默认开启平衡骰子池、友善强盗与 9 张弃牌上限，减少卡手、直奔 15 分决胜。",
+    win: "率先达到 15 胜利分",
+    map: "19 格经典陆地岛屿 · 9 座港口",
+    rules: "默认平衡骰 · 友善强盗 · 9 张弃牌线",
     pills: ["2 人对决", "15 胜利分", "默认平衡骰"],
   },
   seafarers_shores: {
-    img: "/assets/opt/mode-shores.webp",
-    badge: "航海家扩展",
-    title: "新海岸 · 远航拓土",
-    desc: "造船跨越海峡探索多座外岛与金河，抢占 +2 VP 外岛登陆奖励，并用海盗船封锁对手航线。",
+    expansion: "seafarers",
+    img: "/assets/opt/hero-seafarers.webp",
+    badge: "航海家扩展 · 剧本 01",
+    stars: "复杂度 ★☆☆",
+    title: "剧本 01 · 新海岸",
+    desc: "最经典的航海入门剧本：玩家从富饶主岛启航跨越海峡，探索外海孤岛与金河，率先建立繁荣的海上定居点。",
+    win: "率先达到 14 胜利分",
+    map: "主大陆 + 多座外海孤岛与金河",
+    rules: "首次登陆外岛 +2 分 · 海盗阻断航线",
     pills: ["2–4 人", "14 胜利分", "船只 + 金河 + 海盗"],
   },
-  seafarers_fog: {
-    img: "/assets/opt/mode-fog.webp",
-    badge: "航海家扩展",
-    title: "迷雾岛 · 未知海域",
-    desc: "42 格动态迷雾海域，航船触碰迷雾即时翻开随机陆地/金河并奖励资源，每局都是全新航图。",
-    pills: ["2–4 人", "12 胜利分", "动态翻雾 + 发现奖"],
-  },
   seafarers_four_islands: {
-    img: "/assets/opt/mode-shores.webp",
-    badge: "航海家扩展",
-    title: "四岛群岛 · 自由拓荒",
-    desc: "4 座均衡岛屿任意开局，跨海登陆非己方起始岛各获 +2 永久胜利分，率先达成 13 分取胜。",
+    expansion: "seafarers",
+    img: "/assets/opt/hero-sf-four-islands.webp",
+    badge: "航海家扩展 · 剧本 02",
+    stars: "复杂度 ★☆☆",
+    title: "剧本 02 · 四岛群岛",
+    desc: "地图由四座互不相连的均衡岛屿组成，开局可在任意岛屿自由落子，通过跨海航线登陆非起始岛赢取开拓分。",
+    win: "率先达到 13 胜利分",
+    map: "42 格四岛群岛（6+5+5+6）· 9 港口",
+    rules: "四岛自由开局 · 登陆非起始岛各 +2 分",
     pills: ["2–4 人", "13 胜利分", "四岛自由开局 +2分"],
   },
+  seafarers_fog: {
+    expansion: "seafarers",
+    img: "/assets/opt/hero-sf-fog.webp",
+    badge: "航海家扩展 · 剧本 03",
+    stars: "复杂度 ★★☆",
+    title: "剧本 03 · 迷雾岛",
+    desc: "中央海域被未知迷雾笼罩，道路或船只每触及迷雾边界即现场翻牌揭示陆地、金河或海洋，并即时奖励对应资源。",
+    win: "率先达到 12 胜利分",
+    map: "42 格动态迷雾海域 · 每局随机生成",
+    rules: "触雾即时翻牌 · 发现陆地/金河奖资源",
+    pills: ["2–4 人", "12 胜利分", "动态翻雾 + 发现奖"],
+  },
   seafarers_desert: {
-    img: "/assets/opt/mode-standard.webp",
-    badge: "航海家扩展",
-    title: "穿越沙漠 · 海陆并进",
-    desc: "主大陆被 3 格沙漠带截断，既可修路穿越沙漠夺取西北金河外带，也可造船登陆两座外岛各赢 +2 分。",
+    expansion: "seafarers",
+    img: "/assets/opt/hero-sf-desert.webp",
+    badge: "航海家扩展 · 剧本 04",
+    stars: "复杂度 ★★☆",
+    title: "剧本 04 · 穿越沙漠",
+    desc: "主大陆被三格沙漠带一分为二，开拓者既可修路翻越荒漠直取西北金河外带，也可扬帆绕海登陆外海孤岛。",
+    win: "率先达到 12 胜利分",
+    map: "42 格沙漠隔断大陆 + 西北外带 + 2 外岛",
+    rules: "越过沙漠或跨海登陆外岛各获 +2 分",
     pills: ["2–4 人", "12 胜利分", "沙漠隔离 + 海陆拓荒"],
   },
   seafarers_tribe: {
-    img: "/assets/opt/mode-fog.webp",
-    badge: "航海家扩展",
-    title: "遗忘的部族 · 寻宝搬港",
-    desc: "主岛无初始港口！派船只触及外海部族小岛上的 18 处馈赠，赢取 +1 胜利分、免费发展卡或可搬运港口。",
+    expansion: "seafarers",
+    img: "/assets/opt/hero-sf-tribe.webp",
+    badge: "航海家扩展 · 剧本 05",
+    stars: "复杂度 ★★☆",
+    title: "剧本 05 · 遗忘的部族",
+    desc: "中央主岛没有任何初始港口！派船只触及外海部族小岛上的 18 处海岸馈赠，赢取 +1 分、免费发展卡或可搬运港口。",
+    win: "率先达到 13 胜利分",
+    map: "48 格海图 · 15 格无港主岛 + 6 座部族小岛",
+    rules: "18 处部族馈赠 · 夺取港口安置主岛海岸",
     pills: ["2–4 人", "13 胜利分", "部族馈赠 + 搬运港口"],
   },
   seafarers_cloth: {
-    img: "/assets/opt/mode-shores.webp",
-    badge: "航海家扩展",
-    title: "卡坦岛的布匹 · 航运贸易",
-    desc: "无最长路线奖！从东西双主岛启航连接 8 座原住民村落收集布匹，每 2 匹布换 +1 分，村落耗尽即刻决胜。",
+    expansion: "seafarers",
+    img: "/assets/opt/hero-sf-cloth.webp",
+    badge: "航海家扩展 · 剧本 06",
+    stars: "复杂度 ★★☆",
+    title: "剧本 06 · 卡坦岛的布匹",
+    desc: "从东西双主岛扬帆直航中央 8 座原住民村落收集布匹，每 2 匹布折算 +1 胜利分，村落布匹耗尽即刻结算胜负。",
+    win: "率先达 14 分，或 4 座村落耗尽按分决胜",
+    map: "48 格东西双主岛 + 4 座中央土著小岛",
+    rules: "无最长商路 · 连通/掷骰产布 · 海盗可抢布",
     pills: ["2–4 人", "14 胜利分", "布匹贸易 · 无最长路线"],
   },
   seafarers_pirates: {
-    img: "/assets/opt/mode-fog.webp",
-    badge: "航海家扩展",
-    title: "海盗群岛 · 战舰攻城",
-    desc: "海盗舰队按小骰点沿 10 格环道自动巡航劫掠；打出骑士将航船升级为战舰，攻破专属海盗要塞并达 10 分获胜。",
+    expansion: "seafarers",
+    img: "/assets/opt/hero-sf-pirates.webp",
+    badge: "航海家扩展 · 剧本 07",
+    stars: "复杂度 ★★★",
+    title: "剧本 07 · 海盗群岛",
+    desc: "海盗舰队按小骰点沿 10 格环道自动巡航劫掠；打出骑士将航船升级为战舰，攻破专属 3 层海盗要塞并达 10 分获胜。",
+    win: "攻破专属海盗要塞，且总分 ≥ 10 分",
+    map: "48 格环道海图 · 14 格东主岛 + 4 格西海盗岛",
+    rules: "无最长路线/最大军队/陆地强盗 · 战舰攻城",
     pills: ["2–4 人", "10 分+攻破要塞", "战舰升级 · 环道海盗"],
   },
   seafarers_wonders: {
-    img: "/assets/opt/mode-shores.webp",
-    badge: "航海家扩展",
-    title: "卡坦岛的奇观 · 史诗竞速",
-    desc: "5 座全球唯一奇观满足前置后可认领并升至 4 级：率先建成 4 级奇观，或达 10 分且奇观等级严格领先所有对手获胜。",
+    expansion: "seafarers",
+    img: "/assets/opt/hero-sf-wonders.webp",
+    badge: "航海家扩展 · 剧本 08",
+    stars: "复杂度 ★★★",
+    title: "剧本 08 · 卡坦岛的奇观",
+    desc: "5 座全球唯一奇观竞速建造：满足海峡、荒地、港口或城市前置后认领并升至 4 级，率先封顶或 10 分且奇观等级领先夺冠。",
+    win: "建成 4 级奇观，或 10 分且奇观等级严格领先",
+    map: "48 格奇观大陆（含荒地/海峡）+ 2 座外岛",
+    rules: "5 大唯一奇观 · 外岛首建 +1 分 · 认领不撤销",
     pills: ["2–4 人", "4级奇观/10分领先", "5大唯一奇观 · 外岛+1分"],
   },
 };
 
+const lastModeByExpansion = {
+  base: "standard",
+  seafarers: "seafarers_shores",
+};
+
+function switchExpansionTab(exp, selectLastMode = true) {
+  const targetExp = exp === "seafarers" ? "seafarers" : "base";
+  document.querySelectorAll("#expansion-tabs .exp-tab").forEach((btn) => {
+    const isAct = btn.dataset.expansion === targetExp;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", String(isAct));
+  });
+  $("scenario-grid-base")?.classList.toggle("hidden", targetExp !== "base");
+  $("scenario-grid-seafarers")?.classList.toggle("hidden", targetExp !== "seafarers");
+  if (selectLastMode) {
+    const targetMode = lastModeByExpansion[targetExp] || (targetExp === "seafarers" ? "seafarers_shores" : "standard");
+    applyModeSelection(targetMode);
+  }
+}
+
 function updateModeShowcase(mode) {
   const info = MODE_SHOWCASE[mode] || MODE_SHOWCASE.standard;
+  const exp = info.expansion || (mode.startsWith("seafarers_") ? "seafarers" : "base");
+  lastModeByExpansion[exp] = mode;
+
+  document.querySelectorAll("#expansion-tabs .exp-tab").forEach((btn) => {
+    const isAct = btn.dataset.expansion === exp;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", String(isAct));
+  });
+  $("scenario-grid-base")?.classList.toggle("hidden", exp !== "base");
+  $("scenario-grid-seafarers")?.classList.toggle("hidden", exp !== "seafarers");
+
+  const heroCard = $("mode-hero-card");
+  if (heroCard) heroCard.dataset.expansionTheme = exp;
   const img = $("mode-hero-img");
   if (img) {
     img.src = info.img;
     img.alt = `${info.title}预览`;
   }
   if ($("mode-hero-badge")) $("mode-hero-badge").textContent = info.badge;
+  if ($("mode-hero-stars")) $("mode-hero-stars").textContent = info.stars || "";
   if ($("mode-hero-title")) $("mode-hero-title").textContent = info.title;
   if ($("mode-hero-desc")) $("mode-hero-desc").textContent = info.desc;
-  if ($("mode-hero-pills")) {
-    $("mode-hero-pills").innerHTML = info.pills.map((p) => `<span class="hero-pill">${esc(p)}</span>`).join("");
+  const factsHtml = `
+    <div class="hero-fact-row"><span class="fact-ico">🏆</span><span class="fact-lbl">获胜条件：</span><span class="fact-val">${esc(info.win || "")}</span></div>
+    <div class="hero-fact-row"><span class="fact-ico">🗺</span><span class="fact-lbl">地图格局：</span><span class="fact-val">${esc(info.map || "")}</span></div>
+    <div class="hero-fact-row"><span class="fact-ico">⚙</span><span class="fact-lbl">特殊规则：</span><span class="fact-val">${esc(info.rules || "")}</span></div>
+  `;
+  if ($("mode-hero-facts")) $("mode-hero-facts").innerHTML = factsHtml;
+
+  const msb = $("mobile-scenario-brief");
+  if (msb) {
+    msb.dataset.expansionTheme = exp;
+    if ($("msb-img")) $("msb-img").src = info.img;
+    if ($("msb-badge")) $("msb-badge").textContent = info.badge;
+    if ($("msb-stars")) $("msb-stars").textContent = info.stars || "";
+    if ($("msb-title")) $("msb-title").textContent = info.title;
+    if ($("msb-desc")) $("msb-desc").textContent = info.desc;
+    if ($("msb-facts")) $("msb-facts").innerHTML = factsHtml;
   }
 
   // Sync visual radio cards
@@ -2077,6 +2175,9 @@ function applyModeSelection(mode) {
 }
 
 $("cfg-mode").onchange = () => applyModeSelection($("cfg-mode").value);
+document.querySelectorAll("#expansion-tabs .exp-tab").forEach((btn) => {
+  btn.addEventListener("click", () => switchExpansionTab(btn.dataset.expansion, true));
+});
 document.querySelectorAll('input[name="lobby_mode"]').forEach((radio) => {
   radio.addEventListener("change", () => {
     if (radio.checked) applyModeSelection(radio.value);

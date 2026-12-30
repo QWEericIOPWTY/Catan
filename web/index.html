@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>CATAN 线上联机版</title>
-  <link rel="stylesheet" href="/styles.css?v=20261229b" />
+  <link rel="stylesheet" href="/styles.css?v=20261230a" />
 </head>
 <body>
   <!-- ==================== LOBBY SCREEN (CAPTAIN'S DESK) ==================== -->
@@ -15,18 +15,17 @@
         <div class="showcase-wood-frame">
           <div class="lobby-brand">
             <div class="logo-crest-row">
-              <span class="compass-ornament" aria-hidden="true">✦</span>
               <div class="logo-badge">CATAN</div>
-              <span class="compass-ornament" aria-hidden="true">✦</span>
             </div>
             <p class="subtitle">卡坦岛线上桌游 · 好友公网联机 · 三端适配</p>
           </div>
 
-          <div class="mode-hero-card">
+          <div class="mode-hero-card" id="mode-hero-card" data-expansion-theme="base">
+            <div class="dossier-ribbon">官方剧本档案卡</div>
             <div class="mode-hero-media">
               <img
                 id="mode-hero-img"
-                src="/assets/opt/mode-standard.webp"
+                src="/assets/opt/hero-base.webp"
                 alt="标准局地图预览"
                 width="640"
                 height="360"
@@ -34,18 +33,20 @@
                 decoding="async"
               />
               <div class="mode-hero-scrim"></div>
-              <span id="mode-hero-badge" class="mode-hero-badge">经典卡坦岛</span>
+              <span id="mode-hero-badge" class="mode-hero-badge">基础版 · 经典</span>
+              <span id="mode-hero-stars" class="mode-hero-stars">推荐 ★★★</span>
             </div>
             <div class="mode-hero-body">
-              <h2 id="mode-hero-title" class="mode-hero-title">标准局 · 经典拓荒</h2>
+              <h2 id="mode-hero-title" class="mode-hero-title">经典标准局 · 拓荒卡坦</h2>
               <p id="mode-hero-desc" class="mode-hero-desc">
-                19 块经典六边形岛屿，官方 A–R 螺旋公平布点与 9 座海岸港口，率先达成 10 分称霸卡坦岛。
+                19 块经典六边形岛屿，官方 A–R 螺旋公平布点与 9 座海岸港口，通过贸易与建设率先达成 10 分称霸卡坦岛。
               </p>
-              <div id="mode-hero-pills" class="mode-hero-pills">
-                <span class="hero-pill">3–4 人</span>
-                <span class="hero-pill">10 胜利分</span>
-                <span class="hero-pill">6/8 不相邻</span>
+              <div id="mode-hero-facts" class="mode-hero-facts">
+                <div class="hero-fact-row"><span class="fact-ico">🏆</span><span class="fact-lbl">获胜条件：</span><span class="fact-val">率先达到 10 胜利分</span></div>
+                <div class="hero-fact-row"><span class="fact-ico">🗺</span><span class="fact-lbl">地图格局：</span><span class="fact-val">19 格经典陆地岛屿 · 9 座港口</span></div>
+                <div class="hero-fact-row"><span class="fact-ico">⚙</span><span class="fact-lbl">特殊规则：</span><span class="fact-val">最长道路 +2 分 · 最大军队 +2 分</span></div>
               </div>
+              <div id="mode-hero-pills" class="mode-hero-pills hidden"></div>
             </div>
           </div>
 
@@ -109,112 +110,138 @@
               />
             </div>
 
-            <!-- Visual 2x2 Mode Picker Cards (accessible radio group synced with #cfg-mode) -->
+            <!-- Two-level Expansion & Scenario Selector (synced with #cfg-mode) -->
             <fieldset class="mode-fieldset">
-              <legend class="field-label">选择对局模式</legend>
+              <legend class="field-label">选择对局模式 · 扩展包</legend>
               <select id="cfg-mode" name="mode" class="visually-hidden" aria-hidden="true" tabindex="-1">
                 <option value="standard" selected>标准局（3–4人 · 10分）</option>
                 <option value="1v1_fast">1v1 极速局（2人 · 15分）</option>
                 <option value="seafarers_shores">航海家：新海岸（2–4人 · 14分）</option>
-                <option value="seafarers_fog">航海家：迷雾岛（2–4人 · 12分）</option>
                 <option value="seafarers_four_islands">航海家：四岛群岛（2–4人 · 13分）</option>
+                <option value="seafarers_fog">航海家：迷雾岛（2–4人 · 12分）</option>
                 <option value="seafarers_desert">航海家：穿越沙漠（2–4人 · 12分）</option>
                 <option value="seafarers_tribe">航海家：遗忘的部族（2–4人 · 13分）</option>
                 <option value="seafarers_cloth">航海家：卡坦岛的布匹（2–4人 · 14分）</option>
                 <option value="seafarers_pirates">航海家：海盗群岛（2–4人 · 10分+攻破要塞）</option>
                 <option value="seafarers_wonders">航海家：卡坦岛的奇观（2–4人 · 4级奇观/10分领先）</option>
               </select>
-              <div class="mode-cards-grid" id="mode-cards-grid">
-                <label class="mode-card is-selected" data-mode-card="standard">
+
+              <div class="expansion-tabs" id="expansion-tabs" role="tablist" aria-label="选择扩展包">
+                <button type="button" class="exp-tab exp-tab-base active" data-expansion="base" role="tab" aria-selected="true">
+                  🏝 基础版
+                </button>
+                <button type="button" class="exp-tab exp-tab-seafarers" data-expansion="seafarers" role="tab" aria-selected="false">
+                  ⛵ 航海家扩展 · 8剧本
+                </button>
+              </div>
+
+              <!-- Base Game Modes (2 wide clean cards) -->
+              <div class="scenario-list-grid scenario-grid-base" id="scenario-grid-base" data-expansion-panel="base">
+                <label class="scenario-item is-selected" data-mode-card="standard" data-exp="base">
                   <input type="radio" name="lobby_mode" value="standard" class="visually-hidden" checked />
-                  <img src="/assets/opt/mode-standard.webp" alt="" width="640" height="360" decoding="async" />
-                  <span class="mode-card-check" aria-hidden="true">✓</span>
-                  <div class="mode-card-caption">
-                    <span class="mode-card-name">标准局</span>
-                    <span class="mode-card-meta">3–4人 · 10分</span>
-                  </div>
+                  <span class="scenario-item-text">
+                    <span class="scenario-item-name">标准局</span>
+                    <span class="scenario-item-meta">3–4人 · 10分</span>
+                  </span>
+                  <span class="scenario-item-check" aria-hidden="true">✓</span>
                 </label>
-                <label class="mode-card" data-mode-card="1v1_fast">
+                <label class="scenario-item" data-mode-card="1v1_fast" data-exp="base">
                   <input type="radio" name="lobby_mode" value="1v1_fast" class="visually-hidden" />
-                  <img src="/assets/opt/mode-1v1.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
-                  <span class="mode-card-check" aria-hidden="true">✓</span>
-                  <div class="mode-card-caption">
-                    <span class="mode-card-name">1v1 极速局</span>
-                    <span class="mode-card-meta">2人 · 15分</span>
-                  </div>
+                  <span class="scenario-item-text">
+                    <span class="scenario-item-name">1v1 极速局</span>
+                    <span class="scenario-item-meta">2人 · 15分</span>
+                  </span>
+                  <span class="scenario-item-check" aria-hidden="true">✓</span>
                 </label>
-                <label class="mode-card" data-mode-card="seafarers_shores">
+              </div>
+
+              <!-- Seafarers 8 Official Scenarios (2x4 numbered list cards) -->
+              <div class="scenario-list-grid scenario-grid-seafarers hidden" id="scenario-grid-seafarers" data-expansion-panel="seafarers">
+                <label class="scenario-item" data-mode-card="seafarers_shores" data-exp="seafarers">
                   <input type="radio" name="lobby_mode" value="seafarers_shores" class="visually-hidden" />
-                  <img src="/assets/opt/mode-shores.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
-                  <span class="mode-card-check" aria-hidden="true">✓</span>
-                  <div class="mode-card-caption">
-                    <span class="mode-card-name">航海：新海岸</span>
-                    <span class="mode-card-meta">2–4人 · 14分</span>
-                  </div>
+                  <span class="scenario-num">01</span>
+                  <span class="scenario-item-text">
+                    <span class="scenario-item-name">新海岸</span>
+                    <span class="scenario-item-meta">14分</span>
+                  </span>
+                  <span class="scenario-item-check" aria-hidden="true">✓</span>
                 </label>
-                <label class="mode-card" data-mode-card="seafarers_fog">
-                  <input type="radio" name="lobby_mode" value="seafarers_fog" class="visually-hidden" />
-                  <img src="/assets/opt/mode-fog.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
-                  <span class="mode-card-check" aria-hidden="true">✓</span>
-                  <div class="mode-card-caption">
-                    <span class="mode-card-name">航海：迷雾岛</span>
-                    <span class="mode-card-meta">2–4人 · 12分</span>
-                  </div>
-                </label>
-                <label class="mode-card" data-mode-card="seafarers_four_islands">
+                <label class="scenario-item" data-mode-card="seafarers_four_islands" data-exp="seafarers">
                   <input type="radio" name="lobby_mode" value="seafarers_four_islands" class="visually-hidden" />
-                  <img src="/assets/opt/mode-shores.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
-                  <span class="mode-card-check" aria-hidden="true">✓</span>
-                  <div class="mode-card-caption">
-                    <span class="mode-card-name">航海：四岛群岛</span>
-                    <span class="mode-card-meta">2–4人 · 13分</span>
-                  </div>
+                  <span class="scenario-num">02</span>
+                  <span class="scenario-item-text">
+                    <span class="scenario-item-name">四岛群岛</span>
+                    <span class="scenario-item-meta">13分</span>
+                  </span>
+                  <span class="scenario-item-check" aria-hidden="true">✓</span>
                 </label>
-                <label class="mode-card" data-mode-card="seafarers_desert">
+                <label class="scenario-item" data-mode-card="seafarers_fog" data-exp="seafarers">
+                  <input type="radio" name="lobby_mode" value="seafarers_fog" class="visually-hidden" />
+                  <span class="scenario-num">03</span>
+                  <span class="scenario-item-text">
+                    <span class="scenario-item-name">迷雾岛</span>
+                    <span class="scenario-item-meta">12分</span>
+                  </span>
+                  <span class="scenario-item-check" aria-hidden="true">✓</span>
+                </label>
+                <label class="scenario-item" data-mode-card="seafarers_desert" data-exp="seafarers">
                   <input type="radio" name="lobby_mode" value="seafarers_desert" class="visually-hidden" />
-                  <img src="/assets/opt/mode-standard.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
-                  <span class="mode-card-check" aria-hidden="true">✓</span>
-                  <div class="mode-card-caption">
-                    <span class="mode-card-name">航海：穿越沙漠</span>
-                    <span class="mode-card-meta">2–4人 · 12分</span>
-                  </div>
+                  <span class="scenario-num">04</span>
+                  <span class="scenario-item-text">
+                    <span class="scenario-item-name">穿越沙漠</span>
+                    <span class="scenario-item-meta">12分</span>
+                  </span>
+                  <span class="scenario-item-check" aria-hidden="true">✓</span>
                 </label>
-                <label class="mode-card" data-mode-card="seafarers_tribe">
+                <label class="scenario-item" data-mode-card="seafarers_tribe" data-exp="seafarers">
                   <input type="radio" name="lobby_mode" value="seafarers_tribe" class="visually-hidden" />
-                  <img src="/assets/opt/mode-fog.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
-                  <span class="mode-card-check" aria-hidden="true">✓</span>
-                  <div class="mode-card-caption">
-                    <span class="mode-card-name">航海：遗忘的部族</span>
-                    <span class="mode-card-meta">2–4人 · 13分</span>
-                  </div>
+                  <span class="scenario-num">05</span>
+                  <span class="scenario-item-text">
+                    <span class="scenario-item-name">遗忘的部族</span>
+                    <span class="scenario-item-meta">13分</span>
+                  </span>
+                  <span class="scenario-item-check" aria-hidden="true">✓</span>
                 </label>
-                <label class="mode-card" data-mode-card="seafarers_cloth">
+                <label class="scenario-item" data-mode-card="seafarers_cloth" data-exp="seafarers">
                   <input type="radio" name="lobby_mode" value="seafarers_cloth" class="visually-hidden" />
-                  <img src="/assets/opt/mode-shores.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
-                  <span class="mode-card-check" aria-hidden="true">✓</span>
-                  <div class="mode-card-caption">
-                    <span class="mode-card-name">航海：卡坦岛的布匹</span>
-                    <span class="mode-card-meta">2–4人 · 14分</span>
-                  </div>
+                  <span class="scenario-num">06</span>
+                  <span class="scenario-item-text">
+                    <span class="scenario-item-name">卡坦岛的布匹</span>
+                    <span class="scenario-item-meta">14分</span>
+                  </span>
+                  <span class="scenario-item-check" aria-hidden="true">✓</span>
                 </label>
-                <label class="mode-card" data-mode-card="seafarers_pirates">
+                <label class="scenario-item" data-mode-card="seafarers_pirates" data-exp="seafarers">
                   <input type="radio" name="lobby_mode" value="seafarers_pirates" class="visually-hidden" />
-                  <img src="/assets/opt/mode-fog.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
-                  <span class="mode-card-check" aria-hidden="true">✓</span>
-                  <div class="mode-card-caption">
-                    <span class="mode-card-name">航海：海盗群岛</span>
-                    <span class="mode-card-meta">2–4人 · 10分+要塞</span>
-                  </div>
+                  <span class="scenario-num">07</span>
+                  <span class="scenario-item-text">
+                    <span class="scenario-item-name">海盗群岛</span>
+                    <span class="scenario-item-meta">10分+要塞</span>
+                  </span>
+                  <span class="scenario-item-check" aria-hidden="true">✓</span>
                 </label>
-                <label class="mode-card" data-mode-card="seafarers_wonders">
+                <label class="scenario-item" data-mode-card="seafarers_wonders" data-exp="seafarers">
                   <input type="radio" name="lobby_mode" value="seafarers_wonders" class="visually-hidden" />
-                  <img src="/assets/opt/mode-shores.webp" alt="" width="640" height="360" loading="lazy" decoding="async" />
-                  <span class="mode-card-check" aria-hidden="true">✓</span>
-                  <div class="mode-card-caption">
-                    <span class="mode-card-name">航海：卡坦岛的奇观</span>
-                    <span class="mode-card-meta">2–4人 · 奇观竞速</span>
-                  </div>
+                  <span class="scenario-num">08</span>
+                  <span class="scenario-item-text">
+                    <span class="scenario-item-name">卡坦岛的奇观</span>
+                    <span class="scenario-item-meta">奇观竞速</span>
+                  </span>
+                  <span class="scenario-item-check" aria-hidden="true">✓</span>
                 </label>
+              </div>
+
+              <!-- Mobile compact dossier brief (shown only on <= 820px where left showcase is hidden) -->
+              <div id="mobile-scenario-brief" class="mobile-scenario-brief" data-expansion-theme="base">
+                <div class="msb-head">
+                  <img id="msb-img" src="/assets/opt/hero-base.webp" alt="" width="112" height="72" decoding="async" />
+                  <div class="msb-head-text">
+                    <div class="msb-kicker"><span id="msb-badge">基础版 · 经典</span> · <span id="msb-stars">推荐 ★★★</span></div>
+                    <div id="msb-title" class="msb-title">经典标准局 · 拓荒卡坦</div>
+                    <div id="msb-desc" class="msb-desc"></div>
+                  </div>
+                </div>
+                <div id="msb-facts" class="msb-facts"></div>
               </div>
             </fieldset>
 
@@ -614,6 +641,6 @@
     <div id="dev-popup-card" class="dev-popup-card"></div>
   </div>
 
-  <script type="module" src="/js/app.js?v=20261228c"></script>
+  <script type="module" src="/js/app.js?v=20261230a"></script>
 </body>
 </html>

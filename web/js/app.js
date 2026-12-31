@@ -965,7 +965,7 @@ const COLOR_LABELS = { red: "红", blue: "蓝", green: "绿", purple: "紫" };
 const MODE_SHOWCASE = {
   standard: {
     expansion: "base",
-    img: "/assets/opt/hero-base.webp?v=20261230c",
+    img: "/assets/opt/hero-base.webp?v=20261230d",
     badge: "基础版 · 经典",
     stars: "推荐 ★★★",
     title: "经典标准局 · 拓荒卡坦",
@@ -989,7 +989,7 @@ const MODE_SHOWCASE = {
   },
   "1v1_fast": {
     expansion: "base",
-    img: "/assets/opt/hero-base.webp?v=20261230c",
+    img: "/assets/opt/hero-base.webp?v=20261230d",
     badge: "基础版 · 双人",
     stars: "节奏 ★★☆",
     title: "1v1 极速对决 · 双人争锋",
@@ -1013,7 +1013,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_shores: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-seafarers.webp?v=20261230c",
+    img: "/assets/opt/hero-seafarers.webp?v=20261230d",
     badge: "航海家扩展 · 剧本 01",
     stars: "复杂度 ★☆☆",
     title: "剧本 01 · 新海岸",
@@ -1037,7 +1037,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_four_islands: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-four-islands.webp?v=20261230c",
+    img: "/assets/opt/hero-sf-four-islands.webp?v=20261230d",
     badge: "航海家扩展 · 剧本 02",
     stars: "复杂度 ★☆☆",
     title: "剧本 02 · 四岛群岛",
@@ -1061,7 +1061,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_fog: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-fog.webp?v=20261230c",
+    img: "/assets/opt/hero-sf-fog.webp?v=20261230d",
     badge: "航海家扩展 · 剧本 03",
     stars: "复杂度 ★★☆",
     title: "剧本 03 · 迷雾岛",
@@ -1085,7 +1085,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_desert: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-desert.webp?v=20261230c",
+    img: "/assets/opt/hero-sf-desert.webp?v=20261230d",
     badge: "航海家扩展 · 剧本 04",
     stars: "复杂度 ★★☆",
     title: "剧本 04 · 穿越沙漠",
@@ -1109,7 +1109,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_tribe: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-tribe.webp?v=20261230c",
+    img: "/assets/opt/hero-sf-tribe.webp?v=20261230d",
     badge: "航海家扩展 · 剧本 05",
     stars: "复杂度 ★★☆",
     title: "剧本 05 · 遗忘的部族",
@@ -1133,7 +1133,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_cloth: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-cloth.webp?v=20261230c",
+    img: "/assets/opt/hero-sf-cloth.webp?v=20261230d",
     badge: "航海家扩展 · 剧本 06",
     stars: "复杂度 ★★☆",
     title: "剧本 06 · 卡坦岛的布匹",
@@ -1157,7 +1157,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_pirates: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-pirates.webp?v=20261230c",
+    img: "/assets/opt/hero-sf-pirates.webp?v=20261230d",
     badge: "航海家扩展 · 剧本 07",
     stars: "复杂度 ★★★",
     title: "剧本 07 · 海盗群岛",
@@ -1181,7 +1181,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_wonders: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-wonders.webp?v=20261230c",
+    img: "/assets/opt/hero-sf-wonders.webp?v=20261230d",
     badge: "航海家扩展 · 剧本 08",
     stars: "复杂度 ★★★",
     title: "剧本 08 · 卡坦岛的奇观",
@@ -1395,6 +1395,94 @@ function switchExpansionTab(exp, selectLastMode = true) {
   }
 }
 
+const loadedHeroUrls = new Set();
+let heroSwapSeq = 0;
+
+function markHeroLoaded(url) {
+  if (url) loadedHeroUrls.add(url);
+}
+
+function setHeroImageWithState(imgEl, mediaWrap, url, altText) {
+  if (!imgEl || !url) return;
+  imgEl.alt = altText || "";
+  if (imgEl.getAttribute("src") === url && imgEl.complete && imgEl.naturalWidth > 0) {
+    markHeroLoaded(url);
+    mediaWrap?.classList.remove("is-loading");
+    return;
+  }
+  const seq = ++heroSwapSeq;
+  if (loadedHeroUrls.has(url)) {
+    imgEl.src = url;
+    mediaWrap?.classList.remove("is-loading");
+    return;
+  }
+  mediaWrap?.classList.add("is-loading");
+  const tryLoad = (attempt) => {
+    const loader = new Image();
+    loader.decoding = "async";
+    loader.onload = () => {
+      markHeroLoaded(url);
+      if (seq !== heroSwapSeq) return;
+      imgEl.src = url;
+      mediaWrap?.classList.remove("is-loading");
+    };
+    loader.onerror = () => {
+      if (seq !== heroSwapSeq) return;
+      if (attempt < 1) {
+        setTimeout(() => tryLoad(attempt + 1), 600);
+        return;
+      }
+      // Fallback: let the DOM <img> attempt direct fetch and clear loading veil
+      imgEl.src = url;
+      mediaWrap?.classList.remove("is-loading");
+    };
+    loader.src = attempt === 0 ? url : `${url}${url.includes("?") ? "&" : "?"}r=${Date.now()}`;
+  };
+  tryLoad(0);
+}
+
+function preloadLobbyHeroImages() {
+  const uniqueUrls = [];
+  const seen = new Set();
+  // Prioritize Seafarers default cover first so switching expansion tabs is instant
+  const orderedKeys = [
+    "seafarers_shores",
+    "seafarers_four_islands",
+    "seafarers_fog",
+    "seafarers_desert",
+    "seafarers_tribe",
+    "seafarers_cloth",
+    "seafarers_pirates",
+    "seafarers_wonders",
+    "standard",
+  ];
+  for (const k of orderedKeys) {
+    const u = MODE_SHOWCASE[k]?.img;
+    if (u && !seen.has(u) && !loadedHeroUrls.has(u)) {
+      seen.add(u);
+      uniqueUrls.push(u);
+    }
+  }
+  let idx = 0;
+  const pump = () => {
+    if (idx >= uniqueUrls.length) return;
+    const u = uniqueUrls[idx++];
+    const im = new Image();
+    im.decoding = "async";
+    im.onload = () => {
+      markHeroLoaded(u);
+      setTimeout(pump, 120);
+    };
+    im.onerror = () => setTimeout(pump, 250);
+    im.src = u;
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(() => pump(), { timeout: 1500 });
+  } else {
+    setTimeout(pump, 400);
+  }
+}
+
 function updateModeShowcase(mode) {
   const info = MODE_SHOWCASE[mode] || MODE_SHOWCASE.standard;
   const exp = info.expansion || (mode.startsWith("seafarers_") ? "seafarers" : "base");
@@ -1411,9 +1499,9 @@ function updateModeShowcase(mode) {
   const heroCard = $("mode-hero-card");
   if (heroCard) heroCard.dataset.expansionTheme = exp;
   const img = $("mode-hero-img");
+  const mediaWrap = heroCard?.querySelector(".mode-hero-media");
   if (img) {
-    img.src = info.img;
-    img.alt = `${info.title}预览`;
+    setHeroImageWithState(img, mediaWrap, info.img, `${info.title}预览`);
   }
   if ($("mode-hero-badge")) $("mode-hero-badge").textContent = info.badge;
   if ($("mode-hero-stars")) $("mode-hero-stars").textContent = info.stars || "";
@@ -1429,7 +1517,9 @@ function updateModeShowcase(mode) {
   const msb = $("mobile-scenario-brief");
   if (msb) {
     msb.dataset.expansionTheme = exp;
-    if ($("msb-img")) $("msb-img").src = info.img;
+    if ($("msb-img") && (window.innerWidth <= 820 || loadedHeroUrls.has(info.img))) {
+      $("msb-img").src = info.img;
+    }
     if ($("msb-badge")) $("msb-badge").textContent = info.badge;
     if ($("msb-stars")) $("msb-stars").textContent = info.stars || "";
     if ($("msb-title")) $("msb-title").textContent = info.title;
@@ -2508,6 +2598,7 @@ document.querySelectorAll('input[name="lobby_mode"]').forEach((radio) => {
   });
 });
 updateModeShowcase($("cfg-mode").value);
+preloadLobbyHeroImages();
 
 let lobbySubmitting = false;
 

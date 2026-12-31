@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>CATAN 线上联机版</title>
-  <link rel="stylesheet" href="/styles.css?v=20261230d" />
+  <link rel="stylesheet" href="/styles.css?v=20261230e" />
 </head>
 <body>
   <!-- ==================== LOBBY SCREEN (CAPTAIN'S DESK) ==================== -->
@@ -25,7 +25,7 @@
             <div class="mode-hero-media">
               <img
                 id="mode-hero-img"
-                src="/assets/opt/hero-base.webp?v=20261230d"
+                src="/assets/opt/hero-base.webp?v=20261230e"
                 alt="标准局地图预览"
                 width="1248"
                 height="832"
@@ -234,7 +234,7 @@
               <!-- Mobile compact dossier brief (shown only on <= 820px where left showcase is hidden) -->
               <div id="mobile-scenario-brief" class="mobile-scenario-brief" data-expansion-theme="base">
                 <div class="msb-head">
-                  <img id="msb-img" src="/assets/opt/hero-base.webp?v=20261230d" alt="" width="108" height="72" decoding="async" />
+                  <img id="msb-img" src="/assets/opt/hero-base.webp?v=20261230e" alt="" width="108" height="72" decoding="async" />
                   <div class="msb-head-text">
                     <div class="msb-kicker"><span id="msb-badge">基础版 · 经典</span> · <span id="msb-stars">推荐 ★★★</span></div>
                     <div id="msb-title" class="msb-title">经典标准局 · 拓荒卡坦</div>
@@ -295,6 +295,12 @@
             <button id="btn-create-room" type="submit" class="btn btn-teal btn-block btn-lobby-cta">
               ⚓ 创建房间并获取邀请码
             </button>
+            <div class="lobby-saveload-row">
+              <button id="btn-lobby-import-save" type="button" class="btn btn-parchment btn-block">
+                📂 从存档文件继续对局（加载 .json）
+              </button>
+              <input id="lobby-save-file" type="file" accept=".json,application/json" class="visually-hidden" />
+            </div>
           </form>
 
           <!-- Join / Spectate Room Form -->
@@ -362,7 +368,7 @@
       <div class="waiting-hero" id="waiting-hero">
         <img
           id="wait-hero-img"
-          src="/assets/opt/hero-base.webp?v=20261230d"
+          src="/assets/opt/hero-base.webp?v=20261230e"
           alt=""
           width="1248"
           height="832"
@@ -505,6 +511,10 @@
               <svg viewBox="0 0 24 24" class="tool-svg"><path d="M21 12a8 8 0 0 1-8 8H6l-3 2 1-4.5A8 8 0 1 1 21 12z"/></svg>
               <span class="btn-lbl">聊天</span>
               <span id="chat-badge-btn" class="chat-badge hidden">0</span>
+            </button>
+            <button id="btn-open-saveload" class="icon-btn icon-btn-labeled hidden" title="存档与读档（仅房主）" aria-label="存档">
+              <svg viewBox="0 0 24 24" class="tool-svg"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+              <span class="btn-lbl">存档</span>
             </button>
             <button id="btn-toggle-sound" class="icon-btn icon-btn-labeled" title="音效开关" aria-label="音效开关"></button>
           </div>
@@ -669,6 +679,6 @@
     <div id="dev-popup-card" class="dev-popup-card"></div>
   </div>
 
-  <script type="module" src="/js/app.js?v=20261230d"></script>
+  <script type="module" src="/js/app.js?v=20261230e"></script>
 </body>
 </html>

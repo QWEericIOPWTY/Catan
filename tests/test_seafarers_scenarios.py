@@ -536,8 +536,9 @@ class TestSeafarersPR2Scenarios(unittest.TestCase):
         # Port is active immediately (wood 2:1)
         self.assertEqual(g.best_bank_rate(pid, "wood"), 2)
         self.assertEqual(len(g.board.ports), 1)
-        self.assertIn("x", g.board.ports[0])
-        self.assertIn("y", g.board.ports[0])
+        self.assertIsInstance(g.board.ports[0].x, float)
+        self.assertIn("min_x", g.board.bounds)
+        self.assertIsInstance(g.board.ports[0].y, float)
         # Resumed ROAD_BUILDING cleanly
         self.assertEqual(g.phase, Phase.ROAD_BUILDING)
 

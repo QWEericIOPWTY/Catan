@@ -4045,3 +4045,49 @@ html, body {
     -webkit-backdrop-filter: none;
   }
 }
+
+
+/* ==================== SAVE / LOAD PROGRESS UI ==================== */
+.lobby-saveload-row {
+  margin-top: 8px;
+}
+.saveload-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.saveload-card {
+  background: rgba(255, 250, 236, 0.85);
+  border: 1.5px solid #d4b982;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.saveload-card-title {
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: #4a250b;
+}
+.saveload-meta {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.48;
+  color: #5c4328;
+}
+.saveload-preview {
+  background: #f5ebd1;
+  border: 1px dashed #b58c47;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: #3d2410;
+}
+.saveload-tip {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: #6b5336;
+}

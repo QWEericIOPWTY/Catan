@@ -95,7 +95,7 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
             raise RoomError("Invalid Content-Length")
         if length <= 0:
             return {}
-        if length > 256 * 1024:
+        if length > 1024 * 1024:
             raise RoomError("Request body too large")
         raw = self.rfile.read(length)
         if not raw:
@@ -160,8 +160,24 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
                 if sub == "events":
                     self._handle_sse(code, query)
                     return
+                if sub == "save":
+                    room = self.room_manager.get_room(code)
+                    token = self._extract_token(query)
+                    seat = room.authenticate(token)
+                    save_payload = room.export_save(seat.player_id)
+                    mode = save_payload["meta"]["mode"]
+                    turn = save_payload["meta"]["turn_number"]
+                    stamp = time.strftime("%Y%m%d-%H%M", time.localtime())
+                    filename = f"catan-save-{mode}-T{turn}-{stamp}.json"
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "filename": filename, "save": save_payload},
+                    )
+                    return
 
             self._serve_static(path)
+        except PermissionError as exc:
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc)})
         except (RoomError, GameError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
         except Exception as exc:
@@ -300,6 +316,23 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            # POST /api/rooms/import -> create room directly from a saved JSON snapshot
+            if parts == ["api", "rooms", "import"]:
+                name = str(body.get("name") or "")
+                save_obj = body.get("save")
+                room, seat = self.room_manager.create_room_from_save(name, save_obj)
+                self._send_json(
+                    HTTPStatus.CREATED,
+                    {
+                        "ok": True,
+                        "room_code": room.room_code,
+                        "player_id": seat.player_id,
+                        "token": seat.token,
+                        "state": room.project_for(seat.player_id),
+                    },
+                )
+                return
+
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "rooms":
                 code, sub = parts[2], parts[3]
                 room = self.room_manager.get_room(code)
@@ -382,6 +415,8 @@ class CatanRequestHandler(BaseHTTPRequestHandler):
                 elif sub == "action":
                     action = str(body.get("action") or "")
                     room.handle_action(seat.player_id, action, body)
+                elif sub == "load":
+                    room.load_save(seat.player_id, body.get("save"))
                 elif sub == "dev":
                     room.handle_dev_action(seat.player_id, str(body.get("kind") or ""))
                 else:

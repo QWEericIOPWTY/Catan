@@ -789,8 +789,8 @@ class Board:
 
     @property
     def bounds(self) -> Dict[str, float]:
-        xs = [v.x for v in self.vertices] + [p.x for p in self.ports]
-        ys = [v.y for v in self.vertices] + [p.y for p in self.ports]
+        xs = [v.x for v in self.vertices] + [p.x if hasattr(p, "x") else p["x"] for p in self.ports]
+        ys = [v.y for v in self.vertices] + [p.y if hasattr(p, "y") else p["y"] for p in self.ports]
         if not xs or not ys:
             return {"min_x": 0.0, "max_x": 0.0, "min_y": 0.0, "max_y": 0.0}
         return {
@@ -869,6 +869,133 @@ class Board:
             "strait_vertices": list(self.strait_vertices),
             "wasteland_vertices": list(self.wasteland_vertices),
         }
+
+    def to_save_dict(self) -> dict:
+        """Lossless full-board snapshot (preserves hidden fog tile terrain/numbers)."""
+        return {
+            "tiles": [
+                {
+                    "id": t.id,
+                    "q": t.q,
+                    "r": t.r,
+                    "x": t.x,
+                    "y": t.y,
+                    "terrain": t.terrain,
+                    "number": t.number,
+                    "vertex_ids": list(t.vertex_ids),
+                    "edge_ids": list(t.edge_ids),
+                    "neighbor_tile_ids": list(t.neighbor_tile_ids),
+                    "island_id": t.island_id,
+                    "is_fog": t.is_fog,
+                    "buildable": t.buildable,
+                    "is_wasteland": t.is_wasteland,
+                }
+                for t in self.tiles
+            ],
+            "vertices": [
+                {
+                    "id": v.id,
+                    "x": v.x,
+                    "y": v.y,
+                    "tile_ids": list(v.tile_ids),
+                    "edge_ids": list(v.edge_ids),
+                    "neighbor_vertex_ids": list(v.neighbor_vertex_ids),
+                    "port_type": v.port_type,
+                }
+                for v in self.vertices
+            ],
+            "edges": [
+                {
+                    "id": e.id,
+                    "vertex_ids": list(e.vertex_ids),
+                    "tile_ids": list(e.tile_ids),
+                    "x": e.x,
+                    "y": e.y,
+                }
+                for e in self.edges
+            ],
+            "ports": [
+                p.to_dict() if hasattr(p, "to_dict") else dict(p)
+                for p in self.ports
+            ],
+            "default_robber_tile_id": self.default_robber_tile_id,
+            "default_pirate_tile_id": self.default_pirate_tile_id,
+            "tribe_gifts": {str(eid): dict(info) for eid, info in self.tribe_gifts.items()},
+            "villages": {str(vid): dict(info) for vid, info in self.villages.items()},
+            "pirate_track": list(self.pirate_track),
+            "pirate_fortresses": {str(vid): dict(info) for vid, info in self.pirate_fortresses.items()},
+            "strait_vertices": list(self.strait_vertices),
+            "wasteland_vertices": list(self.wasteland_vertices),
+        }
+
+    @classmethod
+    def from_save_dict(cls, data: dict) -> "Board":
+        tiles = [
+            Tile(
+                id=int(t["id"]),
+                q=int(t["q"]),
+                r=int(t["r"]),
+                x=float(t["x"]),
+                y=float(t["y"]),
+                terrain=str(t["terrain"]),
+                number=int(t["number"]) if t.get("number") is not None else None,
+                vertex_ids=[int(x) for x in t.get("vertex_ids", [])],
+                edge_ids=[int(x) for x in t.get("edge_ids", [])],
+                neighbor_tile_ids=[int(x) for x in t.get("neighbor_tile_ids", [])],
+                island_id=int(t["island_id"]) if t.get("island_id") is not None else None,
+                is_fog=bool(t.get("is_fog", False)),
+                buildable=bool(t.get("buildable", True)),
+                is_wasteland=bool(t.get("is_wasteland", False)),
+            )
+            for t in data["tiles"]
+        ]
+        vertices = [
+            Vertex(
+                id=int(v["id"]),
+                x=float(v["x"]),
+                y=float(v["y"]),
+                tile_ids=[int(x) for x in v.get("tile_ids", [])],
+                edge_ids=[int(x) for x in v.get("edge_ids", [])],
+                neighbor_vertex_ids=[int(x) for x in v.get("neighbor_vertex_ids", [])],
+                port_type=v.get("port_type"),
+            )
+            for v in data["vertices"]
+        ]
+        edges = [
+            Edge(
+                id=int(e["id"]),
+                vertex_ids=(int(e["vertex_ids"][0]), int(e["vertex_ids"][1])),
+                tile_ids=[int(x) for x in e.get("tile_ids", [])],
+                x=float(e.get("x", 0.0)),
+                y=float(e.get("y", 0.0)),
+            )
+            for e in data["edges"]
+        ]
+        ports = [
+            Port(
+                id=int(p.get("id", idx)),
+                port_type=str(p["port_type"]),
+                edge_id=int(p["edge_id"]),
+                vertex_ids=(int(p["vertex_ids"][0]), int(p["vertex_ids"][1])),
+                x=float(p["x"]),
+                y=float(p["y"]),
+            )
+            for idx, p in enumerate(data.get("ports", []))
+        ]
+        return cls(
+            tiles=tiles,
+            vertices=vertices,
+            edges=edges,
+            ports=ports,
+            default_robber_tile_id=data.get("default_robber_tile_id"),
+            default_pirate_tile_id=data.get("default_pirate_tile_id"),
+            tribe_gifts={int(k): dict(v) for k, v in data.get("tribe_gifts", {}).items()},
+            villages={int(k): dict(v) for k, v in data.get("villages", {}).items()},
+            pirate_track=[int(x) for x in data.get("pirate_track", [])],
+            pirate_fortresses={int(k): dict(v) for k, v in data.get("pirate_fortresses", {}).items()},
+            strait_vertices=[int(x) for x in data.get("strait_vertices", [])],
+            wasteland_vertices=[int(x) for x in data.get("wasteland_vertices", [])],
+        )
 
     @classmethod
     def _build_graph_from_specs(

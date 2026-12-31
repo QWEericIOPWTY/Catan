@@ -1328,7 +1328,14 @@ class CatanGame:
             px = (self.board.vertices[v1].x + self.board.vertices[v2].x) / 2
             py = (self.board.vertices[v1].y + self.board.vertices[v2].y) / 2
         self.board.ports.append(
-            {"edge_id": edge_id, "vertex_ids": [v1, v2], "port_type": port_type, "x": round(px, 4), "y": round(py, 4)}
+            Port(
+                id=len(self.board.ports),
+                port_type=port_type,
+                edge_id=edge_id,
+                vertex_ids=(v1, v2),
+                x=round(px, 4),
+                y=round(py, 4),
+            )
         )
         self._log("tribe_harbor_placed", player_id=player_id, edge_id=edge_id, port_type=port_type)
         self.pending_harbor_type = None
@@ -2555,3 +2562,213 @@ class CatanGame:
         player = self.players[player_id]
         for r in RESOURCES:
             self._give_from_bank(player, r, amount_each)
+
+    # ------------------------------------------------------------------
+    # Lossless Save / Load Serialization
+    # ------------------------------------------------------------------
+    def to_save_dict(self) -> dict:
+        """Serialize complete authoritative game state for JSON save files."""
+        return {
+            "config": {
+                "mode": self.config.mode,
+                "victory_points": self.config.victory_points,
+                "use_longest_road": self.config.use_longest_road,
+                "use_largest_army": self.config.use_largest_army,
+                "use_robber": self.config.use_robber,
+                "board_type": self.config.board_type,
+                "balanced_dice": self.config.balanced_dice,
+                "friendly_robber": self.config.friendly_robber,
+                "infinite_bank": self.config.infinite_bank,
+                "discard_limit": self.config.discard_limit,
+                "trade_timeout_sec": self.config.trade_timeout_sec,
+                "max_offers_per_turn": self.config.max_offers_per_turn,
+            },
+            "board": self.board.to_save_dict(),
+            "player_order": list(self.player_order),
+            "players": {
+                pid: {
+                    "player_id": p.player_id,
+                    "name": p.name,
+                    "color": p.color,
+                    "resources": {r: int(p.resources.get(r, 0)) for r in RESOURCES},
+                    "dev_cards": list(p.dev_cards),
+                    "new_dev_cards": list(p.new_dev_cards),
+                    "knights_played": p.knights_played,
+                    "roads_left": p.roads_left,
+                    "ships_left": p.ships_left,
+                    "settlements_left": p.settlements_left,
+                    "cities_left": p.cities_left,
+                    "longest_road_length": p.longest_road_length,
+                    "starting_island_ids": sorted(p.starting_island_ids),
+                    "island_bonus_ids": sorted(p.island_bonus_ids),
+                    "bonus_vp": p.bonus_vp,
+                    "cloth": p.cloth,
+                    "conquered_fortress": p.conquered_fortress,
+                    "wonder_id": p.wonder_id,
+                    "wonder_level": p.wonder_level,
+                    "trade_muted_this_turn": p.trade_muted_this_turn,
+                }
+                for pid, p in self.players.items()
+            },
+            "bank": {r: int(self.bank.get(r, 0)) for r in RESOURCES},
+            "dev_deck": list(self.dev_deck),
+            "dice": {
+                "balanced": self.dice.balanced,
+                "deck": [[a, b] for a, b in self.dice._deck],
+                "reshuffle_threshold": self.dice._reshuffle_threshold,
+                "consecutive_sevens": self.dice.consecutive_sevens,
+            },
+            "fog_terrain_deck": list(self._fog_terrain_deck),
+            "fog_number_deck": list(self._fog_number_deck),
+            "buildings": {str(vid): [pid, btype] for vid, (pid, btype) in self.buildings.items()},
+            "roads": {str(eid): pid for eid, pid in self.roads.items()},
+            "ships": {str(eid): pid for eid, pid in self.ships.items()},
+            "robber_tile_id": self.robber_tile_id,
+            "pirate_tile_id": self.pirate_tile_id,
+            "active_raider": self.active_raider,
+            "warships": sorted(self.warships),
+            "fortress_attacked_this_turn": self.fortress_attacked_this_turn,
+            "pirate_track_index": self.pirate_track_index,
+            "wonders": {wid: dict(info) for wid, info in self.wonders.items()},
+            "longest_road_holder": self.longest_road_holder,
+            "longest_road_length": self.longest_road_length,
+            "largest_army_holder": self.largest_army_holder,
+            "largest_army_size": self.largest_army_size,
+            "phase": self.phase.value,
+            "current_player_index": self.current_player_index,
+            "turn_number": self.turn_number,
+            "last_roll": list(self.last_roll) if self.last_roll is not None else None,
+            "setup_last_settlement_vertex": self.setup_last_settlement_vertex,
+            "dev_card_played_this_turn": self.dev_card_played_this_turn,
+            "ships_built_this_turn": sorted(self.ships_built_this_turn),
+            "ship_moved_this_turn": self.ship_moved_this_turn,
+            "pending_discards": dict(self.pending_discards),
+            "pending_gold_picks": dict(self.pending_gold_picks),
+            "phase_after_gold_pick": self._phase_after_gold_pick.value,
+            "pending_harbor_type": self.pending_harbor_type,
+            "phase_after_harbor": self._phase_after_harbor.value,
+            "robber_return_phase": self.robber_return_phase.value,
+            "road_building_remaining": self.road_building_remaining,
+            "road_building_return_phase": self.road_building_return_phase.value,
+            "trade_offer_seq": self.trade_offer_seq,
+            "offers_created_this_turn": self.offers_created_this_turn,
+            "winner_id": self.winner_id,
+            "event_seq": self._event_seq,
+            "event_log": list(self.event_log[-200:]),
+            "dice_counts": {str(k): int(v) for k, v in self.dice_counts.items()},
+            "player_stats": {pid: dict(st) for pid, st in self.player_stats.items()},
+        }
+
+    @classmethod
+    def from_save_dict(cls, data: dict) -> "CatanGame":
+        """Reconstruct a CatanGame instance from a JSON save snapshot."""
+        if not isinstance(data, dict) or "config" not in data or "board" not in data or "players" not in data:
+            raise GameError("存档数据格式不完整，缺少核心字段")
+
+        cfg_raw = dict(data["config"])
+        mode = str(cfg_raw.pop("mode", "standard"))
+        config = GameConfig.for_mode(mode, **{
+            k: v for k, v in cfg_raw.items()
+            if k in {
+                "victory_points", "use_longest_road", "use_largest_army", "use_robber",
+                "board_type", "balanced_dice", "friendly_robber", "infinite_bank",
+                "discard_limit", "trade_timeout_sec", "max_offers_per_turn",
+            }
+        })
+        board = Board.from_save_dict(data["board"])
+        player_order = [str(pid) for pid in data.get("player_order", [])]
+        players_raw = data["players"]
+        if not player_order or any(pid not in players_raw for pid in player_order):
+            raise GameError("存档玩家顺序数据无效")
+
+        player_specs = [(pid, str(players_raw[pid]["name"])) for pid in player_order]
+        player_colors = {pid: str(players_raw[pid]["color"]) for pid in player_order}
+        game = cls(players=player_specs, config=config, board=board, player_colors=player_colors)
+
+        for pid in player_order:
+            pr = players_raw[pid]
+            ps = game.players[pid]
+            ps.resources = {r: int(pr.get("resources", {}).get(r, 0)) for r in RESOURCES}
+            ps.dev_cards = [str(c) for c in pr.get("dev_cards", [])]
+            ps.new_dev_cards = [str(c) for c in pr.get("new_dev_cards", [])]
+            ps.knights_played = int(pr.get("knights_played", 0))
+            ps.roads_left = int(pr.get("roads_left", 15))
+            ps.ships_left = int(pr.get("ships_left", 15))
+            ps.settlements_left = int(pr.get("settlements_left", 5))
+            ps.cities_left = int(pr.get("cities_left", 4))
+            ps.longest_road_length = int(pr.get("longest_road_length", 0))
+            ps.starting_island_ids = {int(x) for x in pr.get("starting_island_ids", [])}
+            ps.island_bonus_ids = {int(x) for x in pr.get("island_bonus_ids", [])}
+            ps.bonus_vp = int(pr.get("bonus_vp", 0))
+            ps.cloth = int(pr.get("cloth", 0))
+            ps.conquered_fortress = bool(pr.get("conquered_fortress", False))
+            ps.wonder_id = pr.get("wonder_id")
+            ps.wonder_level = int(pr.get("wonder_level", 0))
+            ps.trade_muted_this_turn = bool(pr.get("trade_muted_this_turn", False))
+
+        game.bank = {r: int(data.get("bank", {}).get(r, 19)) for r in RESOURCES}
+        game.dev_deck = [str(c) for c in data.get("dev_deck", [])]
+        dice_raw = data.get("dice") or {}
+        game.dice.balanced = bool(dice_raw.get("balanced", config.balanced_dice))
+        game.dice._deck = [(int(p[0]), int(p[1])) for p in dice_raw.get("deck", [])]
+        game.dice._reshuffle_threshold = int(dice_raw.get("reshuffle_threshold", 8))
+        game.dice.consecutive_sevens = int(dice_raw.get("consecutive_sevens", 0))
+        game._fog_terrain_deck = [str(x) for x in data.get("fog_terrain_deck", [])]
+        game._fog_number_deck = [int(x) for x in data.get("fog_number_deck", [])]
+
+        game.buildings = {int(k): (str(v[0]), str(v[1])) for k, v in data.get("buildings", {}).items()}
+        game.roads = {int(k): str(v) for k, v in data.get("roads", {}).items()}
+        game.ships = {int(k): str(v) for k, v in data.get("ships", {}).items()}
+        game.robber_tile_id = int(data["robber_tile_id"]) if data.get("robber_tile_id") is not None else None
+        game.pirate_tile_id = int(data["pirate_tile_id"]) if data.get("pirate_tile_id") is not None else None
+        game.active_raider = data.get("active_raider")
+        game.warships = {int(x) for x in data.get("warships", [])}
+        game.fortress_attacked_this_turn = bool(data.get("fortress_attacked_this_turn", False))
+        game.pirate_track_index = int(data.get("pirate_track_index", 0))
+        game.wonders = {str(wid): dict(info) for wid, info in data.get("wonders", {}).items()}
+
+        game.longest_road_holder = data.get("longest_road_holder")
+        game.longest_road_length = int(data.get("longest_road_length", 0))
+        game.largest_army_holder = data.get("largest_army_holder")
+        game.largest_army_size = int(data.get("largest_army_size", 0))
+
+        game.phase = Phase(str(data["phase"]))
+        game.current_player_index = int(data.get("current_player_index", 0)) % len(game.player_order)
+        game.turn_number = int(data.get("turn_number", 0))
+        lr = data.get("last_roll")
+        game.last_roll = (int(lr[0]), int(lr[1])) if isinstance(lr, (list, tuple)) and len(lr) == 2 else None
+        sv = data.get("setup_last_settlement_vertex")
+        game.setup_last_settlement_vertex = int(sv) if sv is not None else None
+
+        game.dev_card_played_this_turn = bool(data.get("dev_card_played_this_turn", False))
+        game.ships_built_this_turn = {int(x) for x in data.get("ships_built_this_turn", [])}
+        game.ship_moved_this_turn = bool(data.get("ship_moved_this_turn", False))
+        game.pending_discards = {str(k): int(v) for k, v in data.get("pending_discards", {}).items()}
+        game.pending_gold_picks = {str(k): int(v) for k, v in data.get("pending_gold_picks", {}).items()}
+        game._phase_after_gold_pick = Phase(str(data.get("phase_after_gold_pick", "MAIN")))
+        game.pending_harbor_type = data.get("pending_harbor_type")
+        game._phase_after_harbor = Phase(str(data.get("phase_after_harbor", "MAIN")))
+        game.robber_return_phase = Phase(str(data.get("robber_return_phase", "MAIN")))
+        game.road_building_remaining = int(data.get("road_building_remaining", 0))
+        game.road_building_return_phase = Phase(str(data.get("road_building_return_phase", "MAIN")))
+
+        game.trade_offers = {}
+        game.trade_offer_seq = int(data.get("trade_offer_seq", 0))
+        game.offers_created_this_turn = int(data.get("offers_created_this_turn", 0))
+
+        game.winner_id = data.get("winner_id")
+        game._event_seq = int(data.get("event_seq", 0))
+        game.event_log = [dict(e) for e in data.get("event_log", []) if isinstance(e, dict)][-500:]
+        dc = data.get("dice_counts") or {}
+        game.dice_counts = {n: int(dc.get(str(n), dc.get(n, 0))) for n in range(2, 13)}
+        ps_raw = data.get("player_stats") or {}
+        game.player_stats = {
+            pid: {
+                "rolls": int(ps_raw.get(pid, {}).get("rolls", 0)),
+                "builds": int(ps_raw.get(pid, {}).get("builds", 0)),
+                "trades": int(ps_raw.get(pid, {}).get("trades", 0)),
+                "dev_cards": int(ps_raw.get(pid, {}).get("dev_cards", 0)),
+            }
+            for pid in game.player_order
+        }
+        return game

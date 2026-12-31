@@ -965,7 +965,7 @@ const COLOR_LABELS = { red: "红", blue: "蓝", green: "绿", purple: "紫" };
 const MODE_SHOWCASE = {
   standard: {
     expansion: "base",
-    img: "/assets/opt/hero-base.webp?v=20261230d",
+    img: "/assets/opt/hero-base.webp?v=20261230e",
     badge: "基础版 · 经典",
     stars: "推荐 ★★★",
     title: "经典标准局 · 拓荒卡坦",
@@ -989,7 +989,7 @@ const MODE_SHOWCASE = {
   },
   "1v1_fast": {
     expansion: "base",
-    img: "/assets/opt/hero-base.webp?v=20261230d",
+    img: "/assets/opt/hero-base.webp?v=20261230e",
     badge: "基础版 · 双人",
     stars: "节奏 ★★☆",
     title: "1v1 极速对决 · 双人争锋",
@@ -1013,7 +1013,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_shores: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-seafarers.webp?v=20261230d",
+    img: "/assets/opt/hero-seafarers.webp?v=20261230e",
     badge: "航海家扩展 · 剧本 01",
     stars: "复杂度 ★☆☆",
     title: "剧本 01 · 新海岸",
@@ -1037,7 +1037,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_four_islands: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-four-islands.webp?v=20261230d",
+    img: "/assets/opt/hero-sf-four-islands.webp?v=20261230e",
     badge: "航海家扩展 · 剧本 02",
     stars: "复杂度 ★☆☆",
     title: "剧本 02 · 四岛群岛",
@@ -1061,7 +1061,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_fog: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-fog.webp?v=20261230d",
+    img: "/assets/opt/hero-sf-fog.webp?v=20261230e",
     badge: "航海家扩展 · 剧本 03",
     stars: "复杂度 ★★☆",
     title: "剧本 03 · 迷雾岛",
@@ -1085,7 +1085,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_desert: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-desert.webp?v=20261230d",
+    img: "/assets/opt/hero-sf-desert.webp?v=20261230e",
     badge: "航海家扩展 · 剧本 04",
     stars: "复杂度 ★★☆",
     title: "剧本 04 · 穿越沙漠",
@@ -1109,7 +1109,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_tribe: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-tribe.webp?v=20261230d",
+    img: "/assets/opt/hero-sf-tribe.webp?v=20261230e",
     badge: "航海家扩展 · 剧本 05",
     stars: "复杂度 ★★☆",
     title: "剧本 05 · 遗忘的部族",
@@ -1133,7 +1133,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_cloth: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-cloth.webp?v=20261230d",
+    img: "/assets/opt/hero-sf-cloth.webp?v=20261230e",
     badge: "航海家扩展 · 剧本 06",
     stars: "复杂度 ★★☆",
     title: "剧本 06 · 卡坦岛的布匹",
@@ -1157,7 +1157,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_pirates: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-pirates.webp?v=20261230d",
+    img: "/assets/opt/hero-sf-pirates.webp?v=20261230e",
     badge: "航海家扩展 · 剧本 07",
     stars: "复杂度 ★★★",
     title: "剧本 07 · 海盗群岛",
@@ -1181,7 +1181,7 @@ const MODE_SHOWCASE = {
   },
   seafarers_wonders: {
     expansion: "seafarers",
-    img: "/assets/opt/hero-sf-wonders.webp?v=20261230d",
+    img: "/assets/opt/hero-sf-wonders.webp?v=20261230e",
     badge: "航海家扩展 · 剧本 08",
     stars: "复杂度 ★★★",
     title: "剧本 08 · 卡坦岛的奇观",
@@ -1831,6 +1831,7 @@ function renderGame() {
   const me = g.players.find((p) => p.player_id === snap.viewer_id);
   const la = g.legal_actions || {};
   const isHost = snap.viewer_id === snap.host_player_id;
+  $("btn-open-saveload")?.classList.toggle("hidden", !isHost || Boolean(snap.is_spectator));
   const isSeafarers = Boolean(g.config?.is_seafarers);
 
   // Validate moveShipFrom against live legal_actions
@@ -2951,3 +2952,104 @@ $("btn-dev-fill").onclick = async () => {
     };
   }
 })();
+
+
+// ==================== SAVE / LOAD GAME PROGRESS ====================
+async function downloadCurrentSave() {
+  if (!appState.roomCode || !appState.token) return;
+  try {
+    const res = await fetch(`/api/rooms/${encodeURIComponent(appState.roomCode)}/save`, {
+      method: "GET",
+      headers: { "X-Player-Token": appState.token },
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || "导出存档失败");
+    const blob = new Blob([JSON.stringify(data.save, null, 2)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = data.filename || `catan-save-${appState.roomCode}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast("存档已下载到本地！");
+  } catch (err) {
+    showToast(err.message || "导出存档失败");
+  }
+}
+
+async function loadSaveIntoCurrentRoom(saveObj) {
+  if (!appState.roomCode || !appState.token) return;
+  try {
+    const res = await fetch(`/api/rooms/${encodeURIComponent(appState.roomCode)}/load`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Player-Token": appState.token,
+      },
+      body: JSON.stringify({ save: saveObj }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || "加载存档失败");
+    appState.buildMode = null;
+    appState.moveShipFrom = null;
+    appState.pendingConfirm = null;
+    if (data.state) onRoomState(data.state);
+    showToast("已成功恢复存档进度！");
+  } catch (err) {
+    showToast(err.message || "加载存档失败");
+    throw err;
+  }
+}
+
+async function importSaveFromLobby(file) {
+  if (!file) return;
+  showLobbyError("lobby-error", "");
+  const btn = $("btn-lobby-import-save");
+  if (btn) btn.disabled = true;
+  try {
+    const text = await file.text();
+    const saveObj = JSON.parse(text);
+    if (!saveObj || saveObj.format !== "catan_save_v1" || !saveObj.game) {
+      throw new Error("无效的存档文件（请选择本游戏导出的 .json 存档）");
+    }
+    const hostName = ($("create-name")?.value || "").trim();
+    const res = await fetch("/api/rooms/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: hostName, save: saveObj }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || "导入存档失败");
+    enterRoom(data.room_code, data.player_id, data.token, data.state, false);
+    showToast(`已从存档恢复对局（房间 ${data.room_code}）`);
+  } catch (err) {
+    showLobbyError("lobby-error", err.message || "读取存档失败");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+if ($("btn-open-saveload")) {
+  $("btn-open-saveload").onclick = () => {
+    const snap = appState.room;
+    if (!snap || !snap.game) return;
+    const mode = snap.game.config?.mode || "standard";
+    modals.openSaveLoad(snap, {
+      modeLabel: MODE_LABELS[mode] || mode,
+      getModeLabel: (m) => MODE_LABELS[m] || m,
+      onDownload: downloadCurrentSave,
+      onLoad: loadSaveIntoCurrentRoom,
+    });
+  };
+}
+
+if ($("btn-lobby-import-save") && $("lobby-save-file")) {
+  $("btn-lobby-import-save").onclick = () => $("lobby-save-file").click();
+  $("lobby-save-file").onchange = async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (f) await importSaveFromLobby(f);
+  };
+}

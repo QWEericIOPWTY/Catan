@@ -104,6 +104,7 @@ class RoomSeat:
     is_ai: bool = False
     connected: bool = True
     autopilot: bool = False
+    claimable_from_save: bool = False
     last_seen: float = field(default_factory=time.time)
 
     def to_public_dict(self) -> Dict[str, Any]:
@@ -307,6 +308,20 @@ class Room:
                 raise RoomError("Reconnect token does not match any seat in this room")
 
             if self.status != "lobby":
+                claimable = [s for s in self.seats if not s.is_ai and not s.connected and s.claimable_from_save]
+                if claimable:
+                    want_name = _sanitize_name(name, "")
+                    chosen = next((s for s in claimable if want_name and s.name == want_name), claimable[0])
+                    if want_name:
+                        chosen.name = want_name
+                        if self.game and chosen.player_id in self.game.players:
+                            self.game.players[chosen.player_id].name = want_name
+                    chosen.token = secrets.token_hex(16)
+                    chosen.connected = True
+                    chosen.claimable_from_save = False
+                    chosen.last_seen = time.time()
+                    self._bump()
+                    return chosen, True
                 raise RoomError("Game already started; reconnect requires your saved player token")
             if len(self.seats) >= self.max_players:
                 raise RoomError(f"Room is full (max {self.max_players} players)")
@@ -1151,6 +1166,129 @@ class Room:
                     self._push_sentinel(q)
             self._subscribers.clear()
 
+    def export_save(self, player_id: str) -> Dict[str, Any]:
+        """Export complete room + game progress as a portable JSON save (host only)."""
+        with self._lock:
+            if player_id != self.host_player_id:
+                raise PermissionError("仅房主可以下载当前对局存档")
+            if self.game is None:
+                raise RoomError("对局尚未开始，暂无进度可存档")
+            return {
+                "format": "catan_save_v1",
+                "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "meta": {
+                    "mode": self.game.config.mode,
+                    "turn_number": self.game.turn_number,
+                    "phase": self.game.phase.value,
+                    "players": [
+                        {
+                            "player_id": s.player_id,
+                            "name": s.name,
+                            "color": s.color,
+                            "is_ai": s.is_ai,
+                            "is_host": s.player_id == self.host_player_id,
+                        }
+                        for s in self.seats
+                    ],
+                },
+                "turn_timeout_sec": self.turn_timeout_sec,
+                "seats": [
+                    {
+                        "player_id": s.player_id,
+                        "name": s.name,
+                        "color": s.color,
+                        "is_ai": s.is_ai,
+                        "is_host": s.player_id == self.host_player_id,
+                    }
+                    for s in self.seats
+                ],
+                "game": self.game.to_save_dict(),
+            }
+
+    def load_save(self, player_id: str, save_data: Dict[str, Any]) -> None:
+        """Load a catan_save_v1 JSON snapshot into this room (host only)."""
+        with self._lock:
+            if player_id != self.host_player_id:
+                raise PermissionError("仅房主可以加载存档")
+            if not isinstance(save_data, dict) or save_data.get("format") != "catan_save_v1":
+                raise RoomError("不支持的存档格式（需要 catan_save_v1 JSON 文件）")
+            if not isinstance(save_data.get("game"), dict):
+                raise RoomError("存档中缺少对局数据")
+
+            game = CatanGame.from_save_dict(save_data["game"])
+            old_seats_by_id = {s.player_id: s for s in self.seats}
+            old_host = self._find_seat_by_id(self.host_player_id)
+            host_token = old_host.token if old_host else secrets.token_hex(16)
+
+            saved_seats_raw = save_data.get("seats") or []
+            saved_seat_map = {str(s["player_id"]): s for s in saved_seats_raw if isinstance(s, dict) and "player_id" in s}
+
+            # Determine which saved seat becomes the host seat
+            saved_host_pid = next(
+                (str(s["player_id"]) for s in saved_seats_raw if isinstance(s, dict) and s.get("is_host") and not s.get("is_ai")),
+                None,
+            )
+            if saved_host_pid not in game.players:
+                saved_host_pid = next(
+                    (pid for pid in game.player_order if not saved_seat_map.get(pid, {}).get("is_ai", False)),
+                    game.player_order[0],
+                )
+
+            now = time.time()
+            new_seats: List[RoomSeat] = []
+            for pid in game.player_order:
+                ps = game.players[pid]
+                s_meta = saved_seat_map.get(pid, {})
+                is_host = pid == saved_host_pid
+                is_ai = False if is_host else bool(s_meta.get("is_ai", False))
+                prev = old_seats_by_id.get(pid)
+                if is_host:
+                    tok = host_token
+                    connected = True
+                    claimable = False
+                elif is_ai:
+                    tok = f"ai-{secrets.token_hex(12)}"
+                    connected = True
+                    claimable = False
+                elif prev is not None and not prev.is_ai and prev.player_id != self.host_player_id:
+                    tok = prev.token
+                    connected = prev.connected
+                    claimable = not prev.connected
+                else:
+                    tok = secrets.token_hex(16)
+                    connected = False
+                    claimable = True
+                new_seats.append(
+                    RoomSeat(
+                        player_id=pid,
+                        name=ps.name,
+                        token=tok,
+                        color=ps.color,
+                        is_ai=is_ai,
+                        connected=connected,
+                        autopilot=False,
+                        claimable_from_save=claimable,
+                        last_seen=now,
+                    )
+                )
+
+            self.seats = new_seats
+            self.host_player_id = saved_host_pid
+            self._seat_seq = max(len(new_seats), self._seat_seq)
+            self.config = game.config
+            if "turn_timeout_sec" in save_data:
+                self.turn_timeout_sec = _validate_turn_timeout(save_data.get("turn_timeout_sec"))
+            self.game = game
+            self.game_seq += 1
+            self.status = "finished" if game.phase == Phase.GAME_OVER else "playing"
+            self.turn_started_at = now
+            self.subphase_started_at = now
+            self._roll_wait_turn = -1
+            self._roll_reminder_sent = False
+            self.roll_reminder = None
+            self._next_ai_step_at = now + 0.8
+            self._bump(now)
+
     def is_stale(self, now_ts: float, ttl_sec: float) -> bool:
         with self._lock:
             return (now_ts - self.updated_at) > ttl_sec and not self._subscribers
@@ -1219,6 +1357,41 @@ class RoomManager:
                 room.add_ai(room.host_player_id)
             self._rooms[code] = room
             return room, room.seats[0]
+
+    def create_room_from_save(
+        self,
+        host_name: str,
+        save_data: Dict[str, Any],
+    ) -> Tuple[Room, RoomSeat]:
+        if not isinstance(save_data, dict) or save_data.get("format") != "catan_save_v1":
+            raise RoomError("不支持的存档格式（需要 catan_save_v1 JSON 文件）")
+        if not isinstance(save_data.get("game"), dict):
+            raise RoomError("存档中缺少对局数据")
+
+        game = CatanGame.from_save_dict(save_data["game"])
+        turn_timeout = _validate_turn_timeout(save_data.get("turn_timeout_sec", None))
+
+        with self._lock:
+            if len(self._rooms) >= MAX_ROOMS:
+                raise RoomError("Server room capacity reached; please try again shortly")
+            code = self._generate_code()
+            room = Room(
+                code,
+                host_name=host_name or "Host",
+                config=game.config,
+                turn_timeout_sec=turn_timeout,
+                dev_mode=self.dev_mode,
+            )
+            room.load_save(room.host_player_id, save_data)
+            host_seat = room._find_seat_by_id(room.host_player_id)
+            assert host_seat is not None
+            clean_host = _sanitize_name(host_name, "")
+            if clean_host:
+                host_seat.name = clean_host
+                if room.game and host_seat.player_id in room.game.players:
+                    room.game.players[host_seat.player_id].name = clean_host
+            self._rooms[code] = room
+            return room, host_seat
 
     def get_room(self, room_code: str) -> Room:
         with self._lock:

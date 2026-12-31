@@ -1116,4 +1116,100 @@ export class ModalManager {
     this.box.querySelector("#guide-close-x").onclick = closeNow;
     this.box.querySelector("#guide-confirm-btn").onclick = closeNow;
   }
+
+  // ==================== SAVE / LOAD PROGRESS MODAL ====================
+  openSaveLoad(roomState, handlers) {
+    this.latestRoomState = roomState;
+    this.currentModal = { type: "saveload" };
+    const g = roomState?.game;
+    const modeName = handlers?.modeLabel || g?.config?.mode || "standard";
+    const turnNum = g?.turn_number ?? 0;
+    const playersText = (roomState?.seats || [])
+      .map((s) => `${s.name}${s.is_ai ? "[AI]" : ""}`)
+      .join(" · ");
+
+    this.box.innerHTML = `
+      <div class="modal-head">
+        <h3>💾 存档与读档</h3>
+        <button id="m-close" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+      <div class="saveload-modal">
+        <div class="saveload-card">
+          <div class="saveload-card-title">⬇ 下载当前进度</div>
+          <p class="saveload-meta">当前剧本：<strong>${esc(modeName)}</strong> · 第 <strong>${turnNum}</strong> 回合<br/>玩家：${esc(playersText)}</p>
+          <button id="sl-download-btn" type="button" class="btn btn-teal btn-block">⬇ 下载存档文件（.json）</button>
+        </div>
+
+        <div class="saveload-card">
+          <div class="saveload-card-title">📂 加载存档覆盖当前对局</div>
+          <p class="saveload-meta">选择此前保存的 <code>.json</code> 存档文件，恢复完整棋盘、手牌、发展卡与所有剧本进度。</p>
+          <input id="sl-file-input" type="file" accept=".json,application/json" class="visually-hidden" />
+          <button id="sl-pick-btn" type="button" class="btn btn-parchment btn-block">选择本地存档文件…</button>
+          <div id="sl-preview" class="saveload-preview hidden"></div>
+          <button id="sl-confirm-load" type="button" class="btn btn-crimson btn-block hidden">⚠ 确认覆盖并恢复此存档</button>
+        </div>
+
+        <p class="saveload-tip">💡 提示：在大厅首页也可直接点击「从存档文件继续对局」一键建房续玩，即使服务器休眠重启也能随时恢复进度。</p>
+      </div>
+    `;
+    this.backdrop.classList.remove("hidden");
+
+    let parsedSave = null;
+    this.box.querySelector("#m-close").onclick = () => this.close();
+
+    const dlBtn = this.box.querySelector("#sl-download-btn");
+    dlBtn.onclick = async () => {
+      dlBtn.disabled = true;
+      try {
+        await handlers.onDownload();
+      } finally {
+        dlBtn.disabled = false;
+      }
+    };
+
+    const fileInput = this.box.querySelector("#sl-file-input");
+    const pickBtn = this.box.querySelector("#sl-pick-btn");
+    const previewEl = this.box.querySelector("#sl-preview");
+    const confirmBtn = this.box.querySelector("#sl-confirm-load");
+
+    pickBtn.onclick = () => fileInput.click();
+    fileInput.onchange = async () => {
+      const f = fileInput.files?.[0];
+      if (!f) return;
+      try {
+        const text = await f.text();
+        const obj = JSON.parse(text);
+        if (!obj || obj.format !== "catan_save_v1" || !obj.game) {
+          throw new Error("不是有效的卡坦岛存档文件（需要 catan_save_v1 JSON）");
+        }
+        parsedSave = obj;
+        const m = obj.meta || {};
+        const pList = (m.players || []).map((x) => `${x.name}${x.is_ai ? "[AI]" : ""}`).join("、");
+        previewEl.innerHTML = `
+          <div><strong>文件名：</strong>${esc(f.name)}</div>
+          <div><strong>剧本：</strong>${esc(handlers?.getModeLabel?.(m.mode) || m.mode || "未知")} · 第 <strong>${esc(m.turn_number ?? 0)}</strong> 回合</div>
+          <div><strong>玩家：</strong>${esc(pList || "—")}</div>
+        `;
+        previewEl.classList.remove("hidden");
+        confirmBtn.classList.remove("hidden");
+      } catch (err) {
+        parsedSave = null;
+        previewEl.classList.add("hidden");
+        confirmBtn.classList.add("hidden");
+        this.actions.showToast(err.message || "读取存档文件失败");
+      }
+    };
+
+    confirmBtn.onclick = async () => {
+      if (!parsedSave) return;
+      confirmBtn.disabled = true;
+      try {
+        await handlers.onLoad(parsedSave);
+        this.close();
+      } finally {
+        confirmBtn.disabled = false;
+      }
+    };
+  }
+
 }
